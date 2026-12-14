@@ -15,14 +15,14 @@ public class PotionQuest : MonoBehaviour
     Quaternion[] turns;
     List<string> added = new List<string>();
     Transform player, held, target;
-    bool started, finished, falling;
-    string prompt = "", message = "";
-    float messageUntil;
+    bool started, finished, falling, keepsakeGiven;
+    bool hintShown;   // true while this script is the one showing a hint
     Color startColor;
 
-    const string Riddle = "Bring me: a flower that opens for the moon,\n" +
-                          "a stone that holds the sea,\n" +
-                          "and a little red umbrella.";
+    const string Who = "Potion Fairy";
+
+    const string Riddle = "Bring me a flower that opens for the moon, a stone that holds the sea, " +
+                          "and a little red umbrella. My ingredients are inside the house.";
 
     void Start()
     {
@@ -51,6 +51,7 @@ public class PotionQuest : MonoBehaviour
         }
 
         FindTarget();
+        UpdateHint();
 
         Keyboard key = Keyboard.current;
         if (key == null) return;
@@ -62,21 +63,57 @@ public class PotionQuest : MonoBehaviour
     void FindTarget()
     {
         target = null;
-        prompt = "";
         Transform cam = Camera.main.transform;
         if (!Physics.Raycast(cam.position, cam.forward, out RaycastHit hit, 9f)) return;
 
-        if (hit.transform == transform) { target = transform; prompt = "Press E to talk"; return; }
+        if (hit.transform == transform) { target = transform; return; }
         if (!started || finished) return;
 
         if (held != null)
         {
-            if (Vector3.Distance(hit.point, cauldron.position) < 1.3f) { target = cauldron; prompt = "Press E to add " + held.name; }
+            if (Vector3.Distance(hit.point, cauldron.position) < 1.3f) target = cauldron;
         }
         else if (System.Array.IndexOf(ingredients, hit.transform) >= 0 && !falling)
         {
             target = hit.transform;
-            prompt = "Press E to take: " + target.name;
+        }
+    }
+
+    // Shows the right prompt, and only hides it if we were the ones showing it
+    void UpdateHint()
+    {
+        string key = null, label = null;
+
+        if (target == transform)
+        {
+            key = "E";
+            label = (finished && !keepsakeGiven) ? "Take your keepsake" : "Talk to the fairy";
+        }
+        else if (target == cauldron)
+        {
+            key = "E";
+            label = "Add " + held.name + " to the cauldron";
+        }
+        else if (target != null)
+        {
+            key = "E";
+            label = "Take: " + target.name;
+        }
+        else if (held != null)
+        {
+            key = "Q";
+            label = "Put " + held.name + " back";
+        }
+
+        if (key != null)
+        {
+            FairyUI.ShowHint(key, label);
+            hintShown = true;
+        }
+        else if (hintShown)
+        {
+            FairyUI.HideHint();
+            hintShown = false;
         }
     }
 
@@ -87,8 +124,20 @@ public class PotionQuest : MonoBehaviour
         if (target == transform)
         {
             started = true;
-            if (finished) Say("A perfect brew! Keep this moon vial as your keepsake.");
-            else Say(Riddle + "\nMy ingredients are inside the house.");
+            if (!finished)
+            {
+                FairyUI.Say(Who, Riddle, 4f);
+            }
+            else if (!keepsakeGiven)
+            {
+                keepsakeGiven = true;
+                FairyUI.Say(Who, "A perfect brew! Keep this moon vial as your keepsake.", 3f);
+                GameProgress.Collect("potion");
+            }
+            else
+            {
+                FairyUI.Say(Who, "Thank you, little one! Now go meet the other fairies.", 3f);
+            }
         }
         else if (target == cauldron)
         {
@@ -115,7 +164,7 @@ public class PotionQuest : MonoBehaviour
         if (System.Array.IndexOf(recipe, ingredient.name) < 0)
         {
             Puff(new Color(0.45f, 0.4f, 0.3f));
-            Say("Oh no, it fizzled! " + ingredient.name + " does not belong. Start again.");
+            FairyUI.Say(Who, "Oh no, it fizzled! " + ingredient.name + " does not belong. Start again.", 3f);
             added.Clear();
             foreach (Transform item in ingredients) PutBack(item);
             SetLiquid(startColor, 0f);
@@ -132,9 +181,14 @@ public class PotionQuest : MonoBehaviour
             finished = true;
             SetLiquid(new Color(1f, 0.45f, 0.8f), 2.5f);
             puff.Emit(150);
-            Say("You did it! The potion is alive! Come and talk to me.");
+            FairyUI.Toast("Potion 3 / 3");
+            FairyUI.Say(Who, "You did it! The potion is alive! Come and talk to me.", 3f);
         }
-        else Say("Yes! " + ingredient.name + " was right.");
+        else
+        {
+            FairyUI.Toast("Potion " + added.Count + " / 3");
+            FairyUI.Say(Who, "Yes! " + ingredient.name + " was right.", 2f);
+        }
     }
 
     void PutBack(Transform item)
@@ -162,12 +216,6 @@ public class PotionQuest : MonoBehaviour
         puff.Emit(60);
     }
 
-    void Say(string text)
-    {
-        message = text;
-        messageUntil = Time.time + 8f;
-    }
-
     // keep the held ingredient in front of us
     void LateUpdate()
     {
@@ -179,14 +227,7 @@ public class PotionQuest : MonoBehaviour
 
     void OnGUI()
     {
-        GUI.skin.box.fontSize = 20;
-        GUI.skin.box.wordWrap = true;
-        float middle = Screen.width / 2f;
-
-        GUI.Label(new Rect(middle - 4, Screen.height / 2f - 10, 20, 20), "+");
-        if (started && !finished) GUI.Box(new Rect(20, 66, 220, 36), "Potion: " + added.Count + " / 3");
-        if (held != null) GUI.Box(new Rect(20, 112, 220, 36), "Q = put it back");
-        if (prompt != "") GUI.Box(new Rect(middle - 180, Screen.height * 0.6f, 360, 36), prompt);
-        if (Time.time < messageUntil) GUI.Box(new Rect(middle - 270, Screen.height - 150, 540, 130), message);
+        // little crosshair in the middle of the screen
+        GUI.Label(new Rect(Screen.width / 2f - 4, Screen.height / 2f - 10, 20, 20), "+");
     }
 }
