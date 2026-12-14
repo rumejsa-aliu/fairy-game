@@ -1,10 +1,13 @@
 using System.Collections;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 // Builds the whole fairy-style UI from code, so there is nothing to set up in the scene.
+// Includes: title screen, controls panel, pause menu (P), keepsake tray with icons, ending card.
 // Public helpers you can call from any script:
 //   FairyUI.ShowHint("E", "Talk to the fairy");   FairyUI.HideHint();
 //   FairyUI.Say("Explorer Fairy", "Hello, little one!");
@@ -13,17 +16,37 @@ public class FairyUI : MonoBehaviour
 {
     public static FairyUI Instance;
 
+    // true = the next time the village loads, show the title screen first
+    static bool titlePending = true;
+
     // Colors from our palette
     static readonly Color Plum = new Color32(43, 32, 54, 235);
     static readonly Color Pink = new Color32(231, 154, 181, 255);
     static readonly Color Gold = new Color32(255, 211, 107, 255);
     static readonly Color Cream = new Color32(242, 235, 221, 255);
     static readonly Color Lilac = new Color32(201, 167, 255, 255);
-    static readonly Color[] StarColors = { Gold, Lilac, Pink }; // explorer, potion, gardener
+
+    enum Menu { None, Title, Pause, Controls, End }
+
+    class Panel
+    {
+        public RectTransform rt;
+        public CanvasGroup group;
+        public bool on;
+    }
+
+    Menu menu = Menu.None;
+    Menu controlsBack = Menu.Title;
+    string currentScene = "";
+    Panel titlePanel, pausePanel, controlsPanel, endPanel;
+    RectTransform[] titleStars = new RectTransform[2];
+    RectTransform[] endIcons = new RectTransform[3];
+    TempPlayer frozenPlayer;
 
     Font font;
     RectTransform canvasRt;
     Sprite panelSprite, badgeSprite, ringSprite, frameSprite, starSprite;
+    Sprite[] keepsakeSprites = new Sprite[3];   // explorer, potion, gardener
 
     CanvasGroup hintGroup, dialogueGroup, toastGroup;
     RectTransform hintRt, toastRt;
@@ -43,6 +66,13 @@ public class FairyUI : MonoBehaviour
     Coroutine sayCo, toastCo;
 
     // ---------- startup ----------
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    static void ResetStatics()
+    {
+        titlePending = true;
+        Instance = null;
+    }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void AutoCreate()
@@ -71,7 +101,21 @@ public class FairyUI : MonoBehaviour
         frameSprite = FrameSprite();
         starSprite = StarSprite();
 
+        keepsakeSprites[0] = StarCharmSprite();
+        keepsakeSprites[1] = MoonVialSprite();
+        keepsakeSprites[2] = SeedSprite();
+
+        // buttons need an EventSystem. Create one if the scene has none.
+        if (FindFirstObjectByType<EventSystem>() == null)
+        {
+            var es = new GameObject("EventSystem", typeof(EventSystem));
+            es.transform.SetParent(transform, false);
+            var module = es.AddComponent<InputSystemUIInputModule>();
+            module.AssignDefaultActions();
+        }
+
         BuildUI();
+        BuildMenus();
     }
 
     void OnEnable()
@@ -93,12 +137,31 @@ public class FairyUI : MonoBehaviour
 
     void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        currentScene = scene.name;
         StopAllCoroutines();
+        sayCo = null;
+        toastCo = null;
         hintOn = false;
         dialogueOn = false;
         toastOn = false;
+        frozenPlayer = null;
+        controlsBack = Menu.Title;
         RefreshTray();
-        if (scene.name == GameProgress.WelcomeScene) StartCoroutine(WelcomeRoutine());
+
+        if (scene.name == GameProgress.WelcomeScene)
+        {
+            SetMenu(Menu.None);
+            StartCoroutine(WelcomeRoutine());
+        }
+        else if (scene.name == GameProgress.VillageScene && titlePending)
+        {
+            titlePending = false;
+            SetMenu(Menu.Title);
+        }
+        else
+        {
+            SetMenu(Menu.None);
+        }
     }
 
     // ---------- public helpers ----------
@@ -130,7 +193,7 @@ public class FairyUI : MonoBehaviour
         Instance.toastCo = Instance.StartCoroutine(Instance.ToastRoutine(message));
     }
 
-    // ---------- building the UI ----------
+    // ---------- building the HUD ----------
 
     void BuildUI()
     {
@@ -143,6 +206,7 @@ public class FairyUI : MonoBehaviour
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1920, 1080);
         scaler.matchWidthOrHeight = 0.5f;
+        cgo.AddComponent<GraphicRaycaster>();
         canvasRt = cgo.GetComponent<RectTransform>();
 
         // 1) fairy dust (drawn first, so it is behind everything)
@@ -173,17 +237,18 @@ public class FairyUI : MonoBehaviour
             corners[i] = c.rectTransform;
         }
 
-        // 3) keepsake tray (top center)
+        // 3) keepsake tray (top center). Each slot shows its own icon.
         var tray = MakeImage("Tray", canvasRt, panelSprite, Color.white, true);
         Place(tray.rectTransform, new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, -50), new Vector2(330, 100));
         for (int i = 0; i < 3; i++)
         {
             var ring = MakeImage("Slot" + i, tray.rectTransform, ringSprite, Color.white, false);
             Place(ring.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2((i - 1) * 100f, 0), new Vector2(74, 74));
-            var star = MakeImage("Star", ring.rectTransform, starSprite, Color.white, false);
-            Stretch(star.rectTransform, 8, 8, 8, 8);
+            var icon = MakeImage("Icon", ring.rectTransform, keepsakeSprites[i], Color.white, false);
+            icon.preserveAspect = true;
+            Stretch(icon.rectTransform, 8, 8, 8, 8);
             slotRts[i] = ring.rectTransform;
-            slotStars[i] = star;
+            slotStars[i] = icon;
         }
 
         // 4) toast (under the tray)
@@ -219,6 +284,219 @@ public class FairyUI : MonoBehaviour
         Stretch(bodyText.rectTransform, 50, 25, 50, 55);
     }
 
+    // ---------- building the menus (drawn on top of the HUD) ----------
+
+    void BuildMenus()
+    {
+        Vector2 mid = new Vector2(0.5f, 0.5f);
+        bool webgl = Application.platform == RuntimePlatform.WebGLPlayer;
+
+        // ----- title screen -----
+        titlePanel = NewPanel("TitleScreen", new Color32(24, 16, 36, 235));
+        RectTransform t = titlePanel.rt;
+        Label(t, "The Fourth Fairy", 130, Gold, new Vector2(0, 270), new Vector2(1500, 170), FontStyle.Bold);
+        Label(t, "A little adventure in the fairy village", 44, Cream, new Vector2(0, 160), new Vector2(1400, 70));
+        for (int i = 0; i < 2; i++)
+        {
+            var s = MakeImage("TitleStar" + i, t, starSprite, i == 0 ? Gold : Pink, false);
+            Place(s.rectTransform, mid, mid, new Vector2(i == 0 ? -640f : 640f, 270), new Vector2(100, 100));
+            titleStars[i] = s.rectTransform;
+        }
+        MakeButton(t, "Play", new Vector2(0, 20), new Vector2(440, 100), Pink, StartGame);
+        MakeButton(t, "Controls", new Vector2(0, -100), new Vector2(440, 100), Cream, () => OpenControls(Menu.Title));
+        if (!webgl) MakeButton(t, "Quit", new Vector2(0, -220), new Vector2(440, 100), Cream, QuitGame);
+        Label(t, "Press Enter to play", 30, Lilac, new Vector2(0, -340), new Vector2(800, 44));
+        Label(t, "Made by Rumejsa Aliu and Rumesa Ramadani  -  Computer Graphics 2026", 26, Lilac,
+              new Vector2(0, -480), new Vector2(1400, 40));
+
+        // ----- controls -----
+        controlsPanel = NewPanel("ControlsScreen", new Color(0, 0, 0, 0.6f));
+        RectTransform cc = Card(controlsPanel, new Vector2(1000, 780));
+        Label(cc, "Controls", 76, Gold, new Vector2(0, 300), new Vector2(800, 100), FontStyle.Bold);
+        Text body = Label(cc,
+            "W A S D   -   Walk\n" +
+            "Mouse   -   Look around\n" +
+            "Space / Shift   -   Fly up / down\n" +
+            "E   -   Talk, pick up, interact\n" +
+            "Q   -   Put an ingredient back\n" +
+            "V   -   First / third person view\n" +
+            "L   -   Fairy lights on / off\n" +
+            "Esc   -   Free the mouse\n" +
+            "P   -   Pause",
+            38, Cream, new Vector2(0, 10), new Vector2(880, 500));
+        body.lineSpacing = 1.3f;
+        MakeButton(cc, "Back", new Vector2(0, -300), new Vector2(380, 92), Pink, () => SetMenu(controlsBack));
+
+        // ----- pause menu -----
+        pausePanel = NewPanel("PauseScreen", new Color(0, 0, 0, 0.6f));
+        RectTransform pc = Card(pausePanel, new Vector2(760, 860));
+        Label(pc, "Paused", 80, Gold, new Vector2(0, 330), new Vector2(600, 110), FontStyle.Bold);
+        MakeButton(pc, "Resume", new Vector2(0, 190), new Vector2(420, 92), Pink, () => SetMenu(Menu.None));
+        MakeButton(pc, "Controls", new Vector2(0, 80), new Vector2(420, 92), Cream, () => OpenControls(Menu.Pause));
+        MakeButton(pc, "Restart", new Vector2(0, -30), new Vector2(420, 92), Cream, Restart);
+        MakeButton(pc, "Main Menu", new Vector2(0, -140), new Vector2(420, 92), Cream, MainMenu);
+        if (!webgl) MakeButton(pc, "Quit", new Vector2(0, -250), new Vector2(420, 92), Cream, QuitGame);
+
+        // ----- ending card -----
+        endPanel = NewPanel("EndScreen", new Color(0, 0, 0, 0.35f));
+        RectTransform ec = Card(endPanel, new Vector2(1300, 860));
+        Label(ec, "Welcome Home", 100, Gold, new Vector2(0, 320), new Vector2(1200, 130), FontStyle.Bold);
+        Label(ec, "Three fairies, three keepsakes, one new home.", 40, Cream, new Vector2(0, 225), new Vector2(1200, 60));
+        string[] givers = { "from the Explorer Fairy", "from the Potion Fairy", "from the Gardener Fairy" };
+        for (int i = 0; i < 3; i++)
+        {
+            float x = (i - 1) * 380f;
+            var ic = MakeImage("Keepsake" + i, ec, keepsakeSprites[i], Color.white, false);
+            ic.preserveAspect = true;
+            Place(ic.rectTransform, mid, mid, new Vector2(x, 30), new Vector2(190, 190));
+            endIcons[i] = ic.rectTransform;
+            Label(ec, GameProgress.NameOf(GameProgress.Ids[i]), 38, Gold, new Vector2(x, -110), new Vector2(340, 50), FontStyle.Bold);
+            Label(ec, givers[i], 28, Cream, new Vector2(x, -155), new Vector2(340, 44));
+        }
+        MakeButton(ec, "Play Again", new Vector2(-240, -280), new Vector2(400, 92), Pink, Restart);
+        MakeButton(ec, "Main Menu", new Vector2(240, -280), new Vector2(400, 92), Cream, MainMenu);
+        Label(ec, "Thank you for playing!   Made by Rumejsa Aliu and Rumesa Ramadani", 26, Lilac,
+              new Vector2(0, -385), new Vector2(1200, 40));
+    }
+
+    // a full-screen dim layer that fades in and out
+    Panel NewPanel(string name, Color dim)
+    {
+        var img = MakeImage(name, canvasRt, null, dim, false);
+        img.raycastTarget = true;   // blocks clicks to anything behind
+        Stretch(img.rectTransform, 0, 0, 0, 0);
+        var p = new Panel();
+        p.rt = img.rectTransform;
+        p.group = img.gameObject.AddComponent<CanvasGroup>();
+        p.group.alpha = 0f;
+        p.group.blocksRaycasts = false;
+        p.group.interactable = false;
+        return p;
+    }
+
+    // a rounded card in the middle of a panel
+    RectTransform Card(Panel p, Vector2 size)
+    {
+        var card = MakeImage("Card", p.rt, panelSprite, Color.white, true);
+        Place(card.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, size);
+        return card.rectTransform;
+    }
+
+    Text Label(Transform parent, string text, int size, Color color, Vector2 pos, Vector2 box,
+               FontStyle style = FontStyle.Normal)
+    {
+        Text t = MakeText("Label", parent, size, color, TextAnchor.MiddleCenter, style);
+        t.text = text;
+        Place(t.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), pos, box);
+        return t;
+    }
+
+    void MakeButton(Transform parent, string label, Vector2 pos, Vector2 size, Color fill,
+                    UnityEngine.Events.UnityAction onClick)
+    {
+        var img = MakeImage("Button_" + label, parent, RoundedSprite(64, 24f, fill, Gold, 3f, 26), Color.white, true);
+        img.raycastTarget = true;
+        Place(img.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), pos, size);
+
+        var btn = img.gameObject.AddComponent<Button>();
+        btn.targetGraphic = img;
+        ColorBlock cb = btn.colors;
+        cb.normalColor = Color.white;
+        cb.highlightedColor = new Color(1f, 0.93f, 0.78f);
+        cb.pressedColor = new Color(0.78f, 0.72f, 0.72f);
+        cb.selectedColor = Color.white;
+        btn.colors = cb;
+        btn.onClick.AddListener(onClick);
+
+        Label(img.transform, label, 40, Plum, Vector2.zero, size, FontStyle.Bold);
+    }
+
+    // ---------- menu logic ----------
+
+    bool InWelcome { get { return currentScene == GameProgress.WelcomeScene; } }
+
+    void SetMenu(Menu m)
+    {
+        menu = m;
+        titlePanel.on = m == Menu.Title;
+        pausePanel.on = m == Menu.Pause;
+        controlsPanel.on = m == Menu.Controls;
+        endPanel.on = m == Menu.End;
+
+        // everything freezes behind the title and pause menus (the ending keeps the camera moving)
+        Freeze(m != Menu.None && m != Menu.End);
+
+        if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
+
+        if (m != Menu.None || InWelcome)
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+        else
+        {
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+    }
+
+    void Freeze(bool freeze)
+    {
+        Time.timeScale = freeze ? 0f : 1f;
+        if (freeze)
+        {
+            if (frozenPlayer == null) frozenPlayer = FindFirstObjectByType<TempPlayer>();
+            if (frozenPlayer != null) frozenPlayer.enabled = false;   // no walking or mouse look behind a menu
+        }
+        else if (frozenPlayer != null)
+        {
+            frozenPlayer.enabled = true;
+            frozenPlayer = null;
+        }
+    }
+
+    void OpenControls(Menu from)
+    {
+        controlsBack = from;
+        SetMenu(Menu.Controls);
+    }
+
+    void StartGame()
+    {
+        SetMenu(Menu.None);
+        Say("Welcome", "Three fairies live in this village. Visit each cottage and help them, little one!", 3.5f);
+    }
+
+    void Restart()
+    {
+        GameProgress.ResetAll();
+        titlePending = false;
+        SceneManager.LoadScene(GameProgress.VillageScene);
+    }
+
+    void MainMenu()
+    {
+        GameProgress.ResetAll();
+        titlePending = true;
+        SceneManager.LoadScene(GameProgress.VillageScene);
+    }
+
+    void QuitGame()
+    {
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
+    }
+
+    void FadePanel(Panel p, float dt)
+    {
+        p.group.alpha = Mathf.MoveTowards(p.group.alpha, p.on ? 1f : 0f, dt * 4f);
+        p.group.blocksRaycasts = p.on;
+        p.group.interactable = p.on;
+    }
+
     // ---------- every frame ----------
 
     void Update()
@@ -230,6 +508,10 @@ public class FairyUI : MonoBehaviour
         hintGroup.alpha = Mathf.MoveTowards(hintGroup.alpha, hintOn ? 1f : 0f, dt * 5f);
         dialogueGroup.alpha = Mathf.MoveTowards(dialogueGroup.alpha, dialogueOn ? 1f : 0f, dt * 4f);
         toastGroup.alpha = Mathf.MoveTowards(toastGroup.alpha, toastOn ? 1f : 0f, dt * 4f);
+        FadePanel(titlePanel, dt);
+        FadePanel(pausePanel, dt);
+        FadePanel(controlsPanel, dt);
+        FadePanel(endPanel, dt);
 
         // the hint gently floats up and down
         hintRt.anchoredPosition = new Vector2(0, 150f + Mathf.Sin(t * 2.2f) * 5f);
@@ -239,6 +521,13 @@ public class FairyUI : MonoBehaviour
         {
             corners[i].localScale = Vector3.one * (1f + 0.18f * Mathf.Sin(t * 2f + i));
             corners[i].localRotation = Quaternion.Euler(0, 0, t * 14f * (i % 2 == 0 ? 1f : -1f));
+        }
+
+        // the two stars next to the title
+        for (int i = 0; i < 2; i++)
+        {
+            titleStars[i].localScale = Vector3.one * (1f + 0.25f * Mathf.Sin(t * 2.4f + i * 1.5f));
+            titleStars[i].localRotation = Quaternion.Euler(0, 0, t * 20f * (i == 0 ? 1f : -1f));
         }
 
         // fairy dust drifts upward
@@ -262,12 +551,14 @@ public class FairyUI : MonoBehaviour
         var kb = Keyboard.current;
         if (kb == null) return;
 
-        // Welcome scene: R to play again
-        if (SceneManager.GetActiveScene().name == GameProgress.WelcomeScene && kb.rKey.wasPressedThisFrame)
-        {
-            GameProgress.ResetAll();
-            SceneManager.LoadScene(GameProgress.VillageScene);
-        }
+        bool enter = kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame;
+        bool inVillage = currentScene == GameProgress.VillageScene;
+
+        if (menu == Menu.Title && (enter || kb.spaceKey.wasPressedThisFrame)) StartGame();
+        else if (menu == Menu.End && enter) Restart();
+        else if (menu == Menu.Pause && kb.pKey.wasPressedThisFrame) SetMenu(Menu.None);
+        else if (menu == Menu.None && inVillage && kb.pKey.wasPressedThisFrame) SetMenu(Menu.Pause);
+        else if (menu == Menu.Controls && kb.escapeKey.wasPressedThisFrame) SetMenu(controlsBack);
 
 #if UNITY_EDITOR
         // Testing keys (Editor only)
@@ -278,6 +569,16 @@ public class FairyUI : MonoBehaviour
 #endif
     }
 
+    // keep the mouse free while a menu is open (other scripts may try to lock it)
+    void LateUpdate()
+    {
+        if (menu != Menu.None || InWelcome)
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+    }
+
     // ---------- keepsakes ----------
 
     void RefreshTray()
@@ -285,7 +586,8 @@ public class FairyUI : MonoBehaviour
         for (int i = 0; i < 3; i++)
         {
             bool has = GameProgress.Has(GameProgress.Ids[i]);
-            slotStars[i].color = has ? StarColors[i] : new Color(1, 1, 1, 0.12f);
+            // not found yet = dark silhouette of the icon, found = full colour
+            slotStars[i].color = has ? Color.white : new Color(0.35f, 0.3f, 0.45f, 0.45f);
             slotRts[i].localScale = Vector3.one;
         }
     }
@@ -296,7 +598,7 @@ public class FairyUI : MonoBehaviour
         Toast(GameProgress.NameOf(id) + " found!");
         int i = System.Array.IndexOf(GameProgress.Ids, id);
         if (i >= 0) StartCoroutine(PopSlot(i));
-        if (GameProgress.HasAll && SceneManager.GetActiveScene().name != GameProgress.WelcomeScene)
+        if (GameProgress.HasAll && currentScene != GameProgress.WelcomeScene)
             StartCoroutine(GoToWelcome());
     }
 
@@ -319,14 +621,32 @@ public class FairyUI : MonoBehaviour
             Toast("Add the Welcome scene to Build Settings!");
     }
 
+    // ---------- the ending ----------
+
     IEnumerator WelcomeRoutine()
     {
         yield return new WaitForSecondsRealtime(1.2f);
         yield return SayRoutine("Gardener Fairy", "You found your way, little one! Your heart blooms like my garden.", 2f);
         yield return SayRoutine("Explorer Fairy", "Every trail led you here. I knew you would be a great adventurer!", 2f);
         yield return SayRoutine("Potion Fairy", "And your magic is just right. Not a single wrong ingredient!", 2f);
-        yield return SayRoutine("All Three Fairies", "Welcome, fourth fairy. You are home.", 4f);
-        ShowHint("R", "Wander the village again");
+        yield return SayRoutine("All Three Fairies", "Welcome, fourth fairy. You are home.", 3f);
+        yield return new WaitForSecondsRealtime(0.8f);
+
+        SetMenu(Menu.End);
+
+        // the three keepsakes pop in one after another
+        for (int i = 0; i < 3; i++) endIcons[i].localScale = Vector3.zero;
+        yield return new WaitForSecondsRealtime(0.7f);
+        for (int i = 0; i < 3; i++)
+        {
+            for (float t = 0f; t < 1f; t += Time.unscaledDeltaTime / 0.6f)
+            {
+                endIcons[i].localScale = Vector3.one * Mathf.LerpUnclamped(0f, 1f, EaseOutBack(t));
+                yield return null;
+            }
+            endIcons[i].localScale = Vector3.one;
+            yield return new WaitForSecondsRealtime(0.25f);
+        }
     }
 
     // ---------- little animations ----------
@@ -496,5 +816,107 @@ public class FairyUI : MonoBehaviour
             }
         tex.Apply();
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    // ---------- keepsake icons ----------
+
+    // Draws a sprite by asking "what colour is the pixel at (x, y)?" for x and y from -1 to 1 (y is up).
+    // Every pixel is sampled 4 times and averaged, so the edges are smooth.
+    static Sprite Paint(int size, System.Func<float, float, Color> shade)
+    {
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        tex.wrapMode = TextureWrapMode.Clamp;
+        tex.filterMode = FilterMode.Bilinear;
+        for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float r = 0f, g = 0f, b = 0f, a = 0f;
+                for (int sy = 0; sy < 2; sy++)
+                    for (int sx = 0; sx < 2; sx++)
+                    {
+                        float nx = (x + (sx + 0.5f) * 0.5f) / size * 2f - 1f;
+                        float ny = (y + (sy + 0.5f) * 0.5f) / size * 2f - 1f;
+                        Color c = shade(nx, ny);
+                        r += c.r * c.a; g += c.g * c.a; b += c.b * c.a; a += c.a;
+                    }
+                Color o = a > 0f ? new Color(r / a, g / a, b / a, a / 4f) : Color.clear;
+                tex.SetPixel(x, y, o);
+            }
+        tex.Apply();
+        return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
+    }
+
+    // Explorer's keepsake: a golden five-point star
+    static Sprite StarCharmSprite()
+    {
+        return Paint(128, (x, y) =>
+        {
+            float rad = Mathf.Sqrt(x * x + y * y);
+            float ang = Mathf.Atan2(x, y);                 // 0 = straight up
+            float sector = Mathf.PI * 2f / 5f;
+            float f = 1f - Mathf.Abs(Mathf.Repeat(ang + sector * 0.5f, sector) / sector * 2f - 1f);   // 1 at a tip, 0 in a valley
+            float edge = Mathf.Lerp(0.40f, 0.95f, f);
+            if (rad > edge) return Color.clear;
+            if (rad > edge - 0.07f) return new Color32(201, 138, 30, 255);   // darker rim
+            return Color.Lerp(new Color32(255, 244, 190, 255), new Color32(255, 200, 80, 255), Mathf.Clamp01(rad / edge));
+        });
+    }
+
+    // Potion keeper's keepsake: a glass vial with lilac liquid and a little moon
+    static Sprite MoonVialSprite()
+    {
+        return Paint(128, (x, y) =>
+        {
+            float by = y + 0.25f;
+            bool body = x * x + by * by < 0.5f * 0.5f;
+            bool neck = Mathf.Abs(x) < 0.17f && y > -0.25f && y < 0.62f;
+            bool cork = Mathf.Abs(x) < 0.21f && y >= 0.62f && y < 0.82f;
+
+            if (cork) return new Color32(139, 94, 60, 255);
+            if (!body && !neck) return Color.clear;
+
+            bool edge = (body && x * x + by * by > 0.44f * 0.44f) || (!body && Mathf.Abs(x) > 0.13f);
+            if (edge) return new Color32(235, 225, 255, 255);
+
+            // a small cream crescent moon on the liquid
+            float cx = x, cy = y + 0.25f;
+            bool moon = cx * cx + cy * cy < 0.22f * 0.22f &&
+                        (cx - 0.09f) * (cx - 0.09f) + (cy - 0.05f) * (cy - 0.05f) > 0.2f * 0.2f;
+            if (moon) return new Color32(255, 244, 200, 255);
+
+            if (y < 0.05f) return new Color32(184, 141, 255, 255);     // liquid
+            return new Color(0.85f, 0.92f, 1f, 0.55f);                  // empty glass
+        });
+    }
+
+    // Gardener's keepsake: a pink seed with a tiny green sprout
+    static Sprite SeedSprite()
+    {
+        return Paint(128, (x, y) =>
+        {
+            // the seed
+            float sx = x / 0.36f, sy = (y + 0.3f) / 0.5f;
+            float d = sx * sx + sy * sy;
+            if (d < 1f)
+            {
+                if (d > 0.82f) return new Color32(150, 80, 95, 255);
+                return Color.Lerp(new Color32(231, 154, 181, 255), new Color32(250, 200, 215, 255), Mathf.Clamp01((y + 0.3f) * 1.2f));
+            }
+
+            // the stem
+            if (Mathf.Abs(x) < 0.04f && y > 0.05f && y < 0.5f) return new Color32(79, 138, 69, 255);
+
+            // two tilted leaves
+            for (int k = 0; k < 2; k++)
+            {
+                float s = k == 0 ? 1f : -1f;
+                float a = s * 0.45f;
+                float dx = x - s * 0.2f, dy = y - 0.5f;
+                float u = dx * Mathf.Cos(a) + dy * Mathf.Sin(a);
+                float v = -dx * Mathf.Sin(a) + dy * Mathf.Cos(a);
+                if ((u / 0.2f) * (u / 0.2f) + (v / 0.09f) * (v / 0.09f) < 1f) return new Color32(120, 190, 100, 255);
+            }
+            return Color.clear;
+        });
     }
 }
