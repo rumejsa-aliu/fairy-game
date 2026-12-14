@@ -510109,7 +510109,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 7ebd5b06a418fce4d8ea472c1948627b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::TempPlayer
-  speed: 2
+  speed: 4
   mouseSensitivity: 0.1
 --- !u!143 &1523462337
 CharacterController:

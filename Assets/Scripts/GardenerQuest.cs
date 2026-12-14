@@ -2,10 +2,13 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 
-// Put this on the GardenerCottage object.
 // Quest: talk to the fairy, get a watering can, fill it at the pond,
 // water three drooping flowers, then get the Blossom Seed.
+// Q puts the can away / takes it out again.
+// This script installs itself on GardenerCottage when the village loads,
+// so it survives scene merges from GitHub.
 [DefaultExecutionOrder(10)]   // runs after the player and camera have moved
 public class GardenerQuest : MonoBehaviour
 {
@@ -58,9 +61,41 @@ public class GardenerQuest : MonoBehaviour
     bool pondReady, fairyIsOurs;
     Vector3 fairyHome;
 
-    bool started, hasCan, canFull, finished, keepsakeGiven, hintShown;
+    bool started, hasCan, canHeld, canFull, finished, keepsakeGiven, hintShown;
     int watered;
-    float tilt, pourTimer;
+    float tilt, pourTimer, putAwayHintUntil;
+
+    // ---------- auto-install (so nobody has to add the script by hand) ----------
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    static void AutoInstall()
+    {
+        // listen for every later scene load too (for example after R in the ending)
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        SceneManager.sceneLoaded += OnSceneLoaded;
+        Install(SceneManager.GetActiveScene());
+    }
+
+    static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        Install(scene);
+    }
+
+    static void Install(Scene scene)
+    {
+        // only in the village (the Welcome scene is a copy of it and must not get a quest)
+        if (!string.Equals(scene.name, GameProgress.VillageScene, System.StringComparison.OrdinalIgnoreCase)) return;
+        if (FindFirstObjectByType<GardenerQuest>() != null) return;   // already there
+
+        GameObject cottage = GameObject.Find("GardenerCottage");
+        if (cottage == null)
+        {
+            Debug.LogWarning("GardenerQuest: could not find an object named 'GardenerCottage', so the quest was not installed.");
+            return;
+        }
+        cottage.AddComponent<GardenerQuest>();
+        Debug.Log("GardenerQuest: installed itself on GardenerCottage");
+    }
 
     // ---------- startup ----------
 
@@ -199,7 +234,18 @@ public class GardenerQuest : MonoBehaviour
         UpdateHint();
 
         Keyboard key = Keyboard.current;
-        if (key != null && key.eKey.wasPressedThisFrame) Interact();
+        if (key == null) return;
+        if (key.eKey.wasPressedThisFrame) Interact();
+        if (key.qKey.wasPressedThisFrame && hasCan) ToggleCan();
+    }
+
+    // Q: put the can away, or take it out again
+    void ToggleCan()
+    {
+        canHeld = !canHeld;
+        putAwayHintUntil = 0f;
+        pourTimer = 0f;
+        FairyUI.Toast(canHeld ? "Can in hand" : "Can put away");
     }
 
     // what can the player do right now?
@@ -220,7 +266,8 @@ public class GardenerQuest : MonoBehaviour
             }
         }
 
-        if (!hasCan) return;
+        // pond and flowers need the can in your hands
+        if (!hasCan || !canHeld) return;
 
         if (!canFull)
         {
@@ -251,17 +298,25 @@ public class GardenerQuest : MonoBehaviour
     // shows the right prompt, and only hides it if we were the ones showing it
     void UpdateHint()
     {
+        string key = "E";
         string label = null;
         switch (target)
         {
-            case Target.Fairy:  label = (finished && !keepsakeGiven) ? "Take your keepsake" : "Talk to the fairy"; break;
-            case Target.Pond:   label = "Fill the can at the pond"; break;
+            case Target.Fairy: label = (finished && !keepsakeGiven) ? "Take your keepsake" : "Talk to the fairy"; break;
+            case Target.Pond: label = "Fill the can at the pond"; break;
             case Target.Flower: label = "Water the flower"; break;
+        }
+
+        // after the last flower: remind the player that Q puts the can away
+        if (label == null && canHeld && Time.time < putAwayHintUntil)
+        {
+            key = "Q";
+            label = "Put the can away";
         }
 
         if (label != null)
         {
-            FairyUI.ShowHint("E", label);
+            FairyUI.ShowHint(key, label);
             hintShown = true;
         }
         else if (hintShown)
@@ -295,8 +350,9 @@ public class GardenerQuest : MonoBehaviour
         {
             started = true;
             hasCan = true;
+            canHeld = true;
             FairyUI.Say(Who, "My flowers are so thirsty! Take my watering can, fill it at the pond, " +
-                             "and water all three flowers in my house.", 4f);
+                             "and water all three flowers in my house. Press Q to put the can away.", 4f);
         }
         else if (!finished)
         {
@@ -346,6 +402,7 @@ public class GardenerQuest : MonoBehaviour
         if (watered == flowers.Count)
         {
             finished = true;
+            putAwayHintUntil = Time.time + 6f;
             FairyUI.Say(Who, "All three flowers are blooming! Come and talk to me.", 3f);
         }
     }
@@ -359,12 +416,14 @@ public class GardenerQuest : MonoBehaviour
         return 1f + c3 * u * u * u + c1 * u * u;
     }
 
-    // keep the can in front of the player
+    // keep the can in front of the player (hidden while it is put away)
     void LateUpdate()
     {
         if (can == null || player == null || Camera.main == null) return;
-        if (can.gameObject.activeSelf != hasCan) can.gameObject.SetActive(hasCan);
-        if (!hasCan) return;
+
+        bool show = hasCan && canHeld;
+        if (can.gameObject.activeSelf != show) can.gameObject.SetActive(show);
+        if (!show) return;
 
         canWater.gameObject.SetActive(canFull);
 
