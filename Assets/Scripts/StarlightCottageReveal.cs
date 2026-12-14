@@ -144,7 +144,7 @@ public class StarlightCottageReveal : MonoBehaviour
 
         GameObject magic = CreateMagicBurst();
 
-        yield return new WaitForSecondsRealtime(0.45f);
+        yield return new WaitForSecondsRealtime(0.4f);
 
         visuals.gameObject.SetActive(true);
 
