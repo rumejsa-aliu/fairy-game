@@ -419,6 +419,7 @@ public class GardenerQuest : MonoBehaviour
 
             case Target.Pond:
                 canFull = true;
+                FairyAudio.Play("fill");
                 pourTimer = 0f;
                 FairyUI.Toast("The can is full!");
                 break;
@@ -426,6 +427,8 @@ public class GardenerQuest : MonoBehaviour
             case Target.Flower:
                 if (targetFlower != null)
                     StartCoroutine(Water(targetFlower));
+                FairyAudio.Play("pour");
+
                 break;
         }
     }
@@ -540,6 +543,7 @@ public class GardenerQuest : MonoBehaviour
         f.head.localRotation = Quaternion.identity;
         f.petal.color = to;
         f.animating = false;
+        FairyAudio.Play("bloom");
 
         if (watered == flowers.Count)
         {

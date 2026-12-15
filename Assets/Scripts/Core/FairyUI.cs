@@ -1419,6 +1419,7 @@ public class FairyUI : MonoBehaviour
         for (int i = 1; i <= text.Length; i++)
         {
             bodyText.text = text.Substring(0, i);
+            //FairyAudio.Babble(who, text[i - 1]);
 
             yield return new WaitForSecondsRealtime(0.025f);
         }

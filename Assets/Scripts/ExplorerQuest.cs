@@ -96,6 +96,7 @@ public class ExplorerQuest : MonoBehaviour
     public void Collect(ExplorerItem item)
     {
         found++;
+        FairyAudio.Play("found");
         FairyUI.Toast("Found the " + item.itemName + "!  " + found + " / " + items.Length);
         if (found == items.Length)
             FairyUI.Say(Who, "That was the last one! Come back and talk to me.", 3f);

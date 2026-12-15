@@ -145,12 +145,14 @@ public class PotionQuest : MonoBehaviour
             held.position = cauldron.position + Vector3.up * 2f;
             held.GetComponent<Collider>().enabled = true;
             held.gameObject.AddComponent<Rigidbody>();
+            FairyAudio.Play("drop");
             held = null;
             falling = true;
         }
         else
         {
             held = target;
+            FairyAudio.Play("pop");
             held.GetComponent<Collider>().enabled = false;
         }
     }
@@ -160,10 +162,13 @@ public class PotionQuest : MonoBehaviour
         if (System.Array.IndexOf(ingredients, ingredient) < 0 || !ingredient.gameObject.activeSelf) return;
         ingredient.gameObject.SetActive(false);
         falling = false;
+        FairyAudio.Play("splash");
+
 
         if (System.Array.IndexOf(recipe, ingredient.name) < 0)
         {
             Puff(new Color(0.45f, 0.4f, 0.3f));
+            FairyAudio.Play("fizzle");
             FairyUI.Say(Who, "Oh no, it fizzled! " + ingredient.name + " does not belong. Start again.", 3f);
             added.Clear();
             foreach (Transform item in ingredients) PutBack(item);
@@ -174,6 +179,7 @@ public class PotionQuest : MonoBehaviour
         added.Add(ingredient.name);
         Color colour = added.Count == 1 ? new Color(0.4f, 0.6f, 1f) : new Color(0.7f, 0.4f, 1f);
         SetLiquid(colour, 1f);
+        FairyAudio.Play("bubbles");
         Puff(colour);
 
         if (added.Count == recipe.Length)
@@ -181,6 +187,7 @@ public class PotionQuest : MonoBehaviour
             finished = true;
             SetLiquid(new Color(1f, 0.45f, 0.8f), 2.5f);
             puff.Emit(150);
+            FairyAudio.Play("brewed");
             FairyUI.Toast("Potion 3 / 3");
             FairyUI.Say(Who, "You did it! The potion is alive! Come and talk to me.", 3f);
         }
