@@ -8,25 +8,36 @@ using UnityEditor.SceneManagement;
 #endif
 
 /// <summary>
-/// Starlight Cottage - the Fourth Fairy's home.
+/// Starlight Cottage - the Fourth Fairy's home: a giant glass JAR OF STARS.
+/// (small everyday thing -> fairy house, like the other cottages)
+///
 /// Right-click the component > "Build Starlight Cottage".
-/// Requires your existing RoofMesh and MagicFloat components.
+/// Needs in the project:
+///   Assets/Scripts/CottageDoor.cs, MagicFloat (yours)
+///   Assets/Shaders/StarlightLambertBlinnPhong.shader      (custom shader)
+///   Assets/Models/StarLantern.fbx  + Assets/Textures/StarLantern/*.png   (optional: Blender prop + PBR maps)
+/// Uses URP. Add a Global Volume with Bloom for the glow.
 /// </summary>
 public class StarlightCottageBuilder : MonoBehaviour
 {
 #if UNITY_EDITOR
     [Header("Magic dials")]
     public int seed = 2024;
-    public bool roofStars = true;
-    public bool wallpaperStars = true;
     public bool sparkleParticles = true;
+    public bool addProbes = true;
+
+    // ---- dimensions (local space, front of the house faces -Z) ----
+    const float JarR = 3.2f;       // glass radius
+    const float DoorTop = 2.5f;    // top of doorway cut-out
+    const float F = 0.12f;         // floor top height
+    const int JarSeg = 32;         // glass segments (2 front ones are the doorway)
 
     Transform root;
     System.Random rng;
     Dictionary<string, Mesh> meshCache;
 
     Material wall, roof, roofEdge, wood, darkWood, floor, blue, gold, pearl, lilac, glow, leaf, pink, teal;
-    Material midnight, silver, aurora, starWhite;
+    Material midnight, silver, aurora, starWhite, glass, cork;
 
     [ContextMenu("Build Starlight Cottage")]
     public void Build()
@@ -40,6 +51,7 @@ public class StarlightCottageBuilder : MonoBehaviour
         root = new GameObject("CottageVisuals").transform;
         root.SetParent(transform, false);
 
+        // Standard URP Lit materials
         wall = Mat("Starlight_Wall", "E4D9F7");
         roof = Mat("Starlight_Roof", "2A2A5C");
         roofEdge = Mat("Starlight_RoofEdge", "8F7BD0");
@@ -47,377 +59,406 @@ public class StarlightCottageBuilder : MonoBehaviour
         darkWood = Mat("Starlight_DarkWood", "4A3A5E");
         floor = Mat("Starlight_Floor", "C9B1D6");
         blue = Mat("Starlight_Blue", "56679F");
-        gold = Mat("Starlight_Gold", "FFD98A", 3.2f);
         pearl = Mat("Starlight_Pearl", "FFF3EA", 0.45f);
-        lilac = Mat("Starlight_Lilac", "D3B4FF", 1.6f);
-        glow = Mat("Starlight_Glow", "A8F0FF", 3.6f);
+        lilac = Mat("Starlight_Lilac", "D3B4FF", 0.9f);
+        glow = Mat("Starlight_Glow", "A8F0FF", 1.6f);
         leaf = Mat("Starlight_Leaf", "7FA68B");
-        pink = Mat("Starlight_Pink", "FFB8D8", 1.4f);
-        teal = Mat("Starlight_Teal", "7FE3D8", 1.6f);
+        pink = Mat("Starlight_Pink", "FFB8D8", 0.8f);
+        teal = Mat("Starlight_Teal", "7FE3D8", 0.9f);
         midnight = Mat("Starlight_Midnight", "1B1B44");
-        silver = Mat("Starlight_Silver", "E8ECFF", 0.9f);
-        aurora = Mat("Starlight_Aurora", "8FFFD8", 2.2f);
-        starWhite = Mat("Starlight_StarWhite", "FFFFFF", 3.8f);
+        aurora = Mat("Starlight_Aurora", "8FFFD8", 1.2f);
+        starWhite = Mat("Starlight_StarWhite", "FFFFFF", 1.8f);
+        cork = Mat("Starlight_Cork", "C9A06B");
 
-        BuildFoundation();
-        BuildShell();
-        BuildRoofAndTower();
-        BuildWindowsAndDoor();
+        // Custom Lambert + Blinn-Phong shader materials
+        gold = PhongMat("Starlight_Gold", "FFD98A", 1.1f, 72f, 1.0f);
+        silver = PhongMat("Starlight_Silver", "E8ECFF", 0.5f, 96f, 1.0f);
+        glass = PhongMat("Starlight_JarGlass", "CDB8FF", 0f, 140f, 1.8f, 0.16f, 1.25f);
+
+        BuildBase();
+        BuildJar();
+        BuildLid();
+        BuildDoor();
+        BuildJarLights();
+        BuildInterior();
         BuildExteriorMagic();
         BuildGarden();
-        BuildInterior();
         BuildAtmosphere();
-
-        // FINAL SAFETY PASS: remove any collider inside the doorway volume
-        // so nothing invisible can ever stop the character.
-        ClearDoorwayColliders();
+        if (addProbes) BuildProbes();
+        BuildSolids();
+        StripNonSolidColliders();
 
         Undo.RegisterCreatedObjectUndo(root.gameObject, "Build Starlight Cottage");
         EditorSceneManager.MarkSceneDirty(gameObject.scene);
-        Debug.Log("Starlight Cottage: a little piece of the night sky has landed.");
-    }
-
-    // Doorway volume (world/local to root) — x: -0.9..0.9, y: 0.1..2.85, z: -4.0..-2.6
-    void ClearDoorwayColliders()
-    {
-        Bounds door = new Bounds(new Vector3(0f, 1.5f, -3.3f), new Vector3(1.8f, 2.8f, 1.4f));
-        Collider[] all = root.GetComponentsInChildren<Collider>(true);
-        foreach (Collider c in all)
-        {
-            if (c == null) continue;
-            // world-space bounds of this collider
-            Bounds cb = c.bounds;
-            if (cb.Intersects(door))
-            {
-                DestroyImmediate(c);
-            }
-        }
+        Debug.Log("Starlight Cottage: a jar full of stars is ready. (Window > Rendering > Lighting > Generate Lighting to bake the probes.)");
     }
 
     // ------------------------------------------------------------------
-    //  FOUNDATION + PATH
+    //  BASE (the jar sits on a wooden coaster)
     // ------------------------------------------------------------------
-    void BuildFoundation()
+    void BuildBase()
     {
-        // Foundation discs: colliders stripped (decor only) so they never
-        // catch the character's feet at the doorway.
-        StripCollider(Cylinder("MoonstoneFoundation", 0, 0.04f, 0, 9.4f, 0.16f, 8.2f, darkWood));
-        StripCollider(Cylinder("FoundationInlay", 0, 0.13f, 0, 8.9f, 0.035f, 7.7f, gold));
-        StripCollider(Cylinder("FoundationPearlRing", 0, 0.15f, 0, 8.5f, 0.03f, 7.3f, pearl));
+        Cylinder("MoonstoneCoaster", 0, 0.05f, 0, 8.2f, 0.05f, 8.2f, darkWood);
+        Cylinder("CoasterGoldInlay", 0, 0.1f, 0, 7.8f, 0.012f, 7.8f, gold);
+        Cylinder("CoasterPearlRing", 0, 0.105f, 0, 7.3f, 0.012f, 7.3f, pearl);
 
-        // Floor slab keeps its collider so the character can stand inside,
-        // but we shrink it so it does not poke out past the doorway lip.
-        GameObject floorSlab = Box("Floor", 0, 0.19f, 0.15f, 7f, 0.08f, 5.7f, floor);
-        // (no StripCollider — this one is walked on)
+        // Walkable floor of the jar (the only floor collider)
+        GameObject slab = Cylinder("Solid_Floor", 0, F * 0.5f, 0, 6.2f, F * 0.5f, 6.2f, floor);
+        DestroyImmediate(slab.GetComponent<Collider>());
+        slab.AddComponent<MeshCollider>().sharedMesh = slab.GetComponent<MeshFilter>().sharedMesh;
 
-        // Stepping stones
-        for (int i = 0; i < 6; i++)
-        {
-            float x = Mathf.Sin(i * 0.42f) * 0.65f;
-            float z = -4.0f - i * 0.72f;
+        // Gentle ramp so the character glides over the doorstep
+        GameObject ramp = new GameObject("Solid_Ramp");
+        ramp.transform.SetParent(root, false);
+        ramp.transform.localPosition = new Vector3(0f, 0.035f, -3.65f);
+        ramp.transform.localRotation = Quaternion.Euler(-6.2f, 0f, 0f);
+        ramp.AddComponent<BoxCollider>().size = new Vector3(1.8f, 0.05f, 1.2f);
 
-            if (i % 2 == 0)
-            {
-                GameObject stone = Cylinder("MoonstonePath", x, 0.12f, z, 0.85f, 0.09f, 0.65f, pearl);
-                stone.transform.localRotation = Quaternion.Euler(0, i * 13f, 0);
-                StripCollider(stone);
-            }
-            else
-            {
-                StripCollider(Star("PathStar", new Vector3(x, 0.13f, z), 0.5f, 0.09f, lilac,
-                    Quaternion.Euler(90f, i * 17f, 0f), 5, 0.5f));
-            }
-        }
-
+        // Moon-rune ring on the coaster
         for (int i = 0; i < 16; i++)
         {
             float a = i * Mathf.PI * 2f / 16f;
-            StripCollider(Star("FoundationRune", new Vector3(Mathf.Cos(a) * 4.35f, 0.2f, Mathf.Sin(a) * 3.8f),
-                0.15f, 0.03f, i % 2 == 0 ? gold : glow,
-                Quaternion.Euler(90f, a * Mathf.Rad2Deg, 0f), 4, 0.3f));
+            Star("CoasterRune", new Vector3(Mathf.Cos(a) * 3.7f, 0.12f, Mathf.Sin(a) * 3.7f), 0.15f, 0.03f,
+                i % 2 == 0 ? gold : glow, Quaternion.Euler(90f, a * Mathf.Rad2Deg, 0f), 4, 0.3f);
         }
-    }
 
-    // ------------------------------------------------------------------
-    //  WALLS
-    // ------------------------------------------------------------------
-    void BuildShell()
-    {
-        // Back wall (solid, collider kept)
-        Box("BackWall", 0, 1.72f, 2.9f, 7f, 3.1f, 0.22f, wall);
-
-        // Side walls (solid, collider kept)
-        Box("LeftWall", -3.4f, 1.72f, 0, 0.22f, 3.1f, 6f, wall);
-        Box("RightWall", 3.4f, 1.72f, 0, 0.22f, 3.1f, 6f, wall);
-
-        // Front wall: two side panels + a top strip, leaving a WIDE, TALL
-        // doorway in the middle. Doorway opening: x = -1.0..+1.0, y = 0.19..2.95.
-        Box("FrontLeft", -2.25f, 1.72f, -2.9f, 2.5f, 3.1f, 0.22f, wall);
-        Box("FrontRight", 2.25f, 1.72f, -2.9f, 2.5f, 3.1f, 0.22f, wall);
-        // Top strip only ABOVE the doorway — the space below is empty.
-        Box("DoorTop", 0, 3.10f, -2.9f, 2.0f, 0.6f, 0.22f, wall);
-
-        // Decorative beams — all colliders stripped (naming matches decorOnly)
-        StripCollider(Box("FrontBeamLeft", -3.1f, 1.7f, -3.04f, 0.12f, 3.0f, 0.12f, wood));
-        StripCollider(Box("FrontBeamRight", 3.1f, 1.7f, -3.04f, 0.12f, 3.0f, 0.12f, wood));
-        StripCollider(Box("FrontBeamTop", 0, 3.05f, -3.04f, 6.3f, 0.12f, 0.12f, wood));
-        StripCollider(Box("FrontBeamLeftDiagonal", -2.55f, 2.35f, -3.06f, 0.1f, 1.45f, 0.1f, wood));
-        StripCollider(Box("FrontBeamRightDiagonal", 2.55f, 2.35f, -3.06f, 0.1f, 1.45f, 0.1f, wood));
-
-        StripCollider(Box("BackSkirting", 0, 0.42f, 2.76f, 6.8f, 0.22f, 0.12f, wood));
-        StripCollider(Box("LeftSkirting", -3.27f, 0.42f, 0, 0.12f, 0.22f, 5.7f, wood));
-        StripCollider(Box("RightSkirting", 3.27f, 0.42f, 0, 0.12f, 0.22f, 5.7f, wood));
-
-        StripCollider(Box("FrontEave", 0, 3.16f, -3.35f, 8.2f, 0.2f, 0.65f, roofEdge));
-        StripCollider(Box("BackEave", 0, 3.16f, 3.15f, 8.2f, 0.2f, 0.65f, roofEdge));
-        StripCollider(Box("LeftEave", -3.85f, 3.16f, 0, 0.65f, 0.2f, 6.5f, roofEdge));
-        StripCollider(Box("RightEave", 3.85f, 3.16f, 0, 0.65f, 0.2f, 6.5f, roofEdge));
-
-        StripCollider(Box("FrontEaveTrim", 0, 3.04f, -3.68f, 8.2f, 0.04f, 0.03f, gold));
-        StripCollider(Box("LeftEaveTrim", -4.18f, 3.04f, 0, 0.03f, 0.04f, 6.5f, gold));
-        StripCollider(Box("RightEaveTrim", 4.18f, 3.04f, 0, 0.03f, 0.04f, 6.5f, gold));
-    }
-
-    // ------------------------------------------------------------------
-    //  ROOF + TOWER
-    // ------------------------------------------------------------------
-    void BuildRoofAndTower()
-    {
-        GameObject mainRoof = new GameObject("Roof");
-        mainRoof.transform.SetParent(root, false);
-        mainRoof.transform.localPosition = new Vector3(0, 3.15f, 0);
-
-        RoofMesh rm = mainRoof.AddComponent<RoofMesh>();
-        rm.enabled = false;
-        rm.width = 8.9f;
-        rm.height = 3.35f;
-        rm.depth = 7.1f;
-        rm.enabled = true;
-        SetMaterial(mainRoof, roof);
-
-        StripCollider(Box("RoofRidge", 0, 6.53f, 0, 0.22f, 0.2f, 7.35f, gold));
-
-        if (roofStars)
+        // Stepping stones: moonstones and star stones
+        for (int i = 0; i < 6; i++)
         {
-            float halfW = rm.width * 0.5f;
-            float h = rm.height;
+            float x = Mathf.Sin(i * 0.42f) * 0.65f;
+            float z = -4.5f - i * 0.72f;
 
-            for (int side = -1; side <= 1; side += 2)
+            if (i % 2 == 0)
             {
-                Vector3 n = new Vector3(side * h, halfW, 0f).normalized;
-
-                for (int i = 0; i < 16; i++)
-                {
-                    float x = side * Mathf.Lerp(halfW * 0.88f, 0.3f, Rand(0.05f, 0.95f));
-                    float y = 3.15f + h * (1f - Mathf.Abs(x) / halfW);
-                    float z = Rand(-3.2f, 3.2f);
-                    Vector3 p = new Vector3(x, y, z) + n * 0.09f;
-
-                    bool big = rng.NextDouble() < 0.3;
-                    float size = big ? Rand(0.22f, 0.34f) : Rand(0.09f, 0.18f);
-                    Quaternion rot = Quaternion.LookRotation(-n, Vector3.up) * Quaternion.Euler(0, 0, Rand(0f, 72f));
-
-                    GameObject s = Star("RoofStar", p, size, 0.04f, big ? gold : (i % 3 == 0 ? silver : starWhite),
-                        rot, big ? 5 : 4, big ? 0.45f : 0.3f);
-
-                    if (i % 3 == 0) Twinkle(s, Rand(0.15f, 0.3f));
-                }
+                GameObject stone = Cylinder("MoonstonePath", x, 0.04f, z, 0.85f, 0.06f, 0.65f, pearl);
+                stone.transform.localRotation = Quaternion.Euler(0, i * 13f, 0);
+            }
+            else
+            {
+                Star("PathStar", new Vector3(x, 0.05f, z), 0.5f, 0.08f, lilac, Quaternion.Euler(90f, i * 17f, 0f), 5, 0.5f);
             }
         }
-
-        for (int i = -2; i <= 2; i++)
-        {
-            Star("RoofStarFront", new Vector3(i * 0.55f, 5.55f + Mathf.Abs(i) * -0.1f, -3.66f),
-                0.1f + (2 - Mathf.Abs(i)) * 0.015f, 0.04f, gold, Quaternion.identity, 4, 0.3f);
-            Star("RoofStarBack", new Vector3(i * 0.55f, 5.55f - Mathf.Abs(i) * 0.1f, 3.66f),
-                0.1f, 0.04f, gold, Quaternion.Euler(0, 180f, 0), 4, 0.3f);
-        }
-
-        Cylinder("TowerBase", 2.45f, 3.5f, 1.0f, 1.45f, 0.42f, 1.45f, roofEdge);
-        Cylinder("TowerBody", 2.45f, 4.25f, 1.0f, 1.12f, 1.25f, 1.12f, wall);
-        Cylinder("TowerCollar", 2.45f, 4.92f, 1.0f, 1.3f, 0.13f, 1.3f, gold);
-
-        Star("TowerStarWindow", new Vector3(2.45f, 4.3f, 0.43f), 0.24f, 0.05f, aurora, Quaternion.identity);
-        Star("TowerStarWindowSide", new Vector3(3.02f, 4.3f, 1.0f), 0.24f, 0.05f, aurora, Quaternion.LookRotation(Vector3.left));
-
-        GameObject turretRoof = new GameObject("TurretRoof");
-        turretRoof.transform.SetParent(root, false);
-        turretRoof.transform.localPosition = new Vector3(2.45f, 4.98f, 1f);
-
-        RoofMesh tr = turretRoof.AddComponent<RoofMesh>();
-        tr.enabled = false;
-        tr.width = 1.9f;
-        tr.height = 1.8f;
-        tr.depth = 1.9f;
-        tr.enabled = true;
-
-        SetMaterial(turretRoof, roof);
-
-        GameObject crown = CrossStar("TurretStarFinial", new Vector3(2.45f, 7.15f, 1f), 0.42f, gold);
-        AddFloat(crown, 0.06f, 30f, 0.07f);
-        PointLight("TurretStarGlow", new Vector3(2.45f, 7.15f, 1f), new Color(1f, 0.88f, 0.55f), 1.6f, 6f);
-
-        for (int i = 0; i < 8; i++)
-        {
-            float a = i * Mathf.PI * 2f / 8f;
-            GameObject wisp = CrossStar("TowerWisp",
-                new Vector3(2.45f + Mathf.Cos(a) * 1.25f, 5.6f + Mathf.Sin(i * 1.3f) * 0.3f, 1f + Mathf.Sin(a) * 1.25f),
-                0.1f, i % 2 == 0 ? pink : aurora, false);
-            AddFloat(wisp, 0.16f, 40f, 0.1f);
-        }
-
-        Star("AtticStarWindow", new Vector3(0, 4.0f, -3.58f), 0.4f, 0.08f, aurora, Quaternion.identity, 5, 0.5f);
-        Torus("AtticWindowFrame", new Vector3(0, 4.0f, -3.62f), 0.56f, 0.04f, gold, 40);
-        PointLight("AtticGlow", new Vector3(0, 4.0f, -4.2f), new Color(0.6f, 1f, 0.95f), 1.6f, 4f);
-
-        Crescent("GableCrescentMoon", new Vector3(0, 5.0f, -3.72f), 0.5f, 0.1f, gold, Quaternion.identity);
-        Star("GableMoonStar", new Vector3(0.38f, 5.0f, -3.74f), 0.12f, 0.05f, starWhite, Quaternion.identity, 4, 0.3f);
-        Star("GableMoonStarSmall", new Vector3(0.62f, 5.32f, -3.74f), 0.07f, 0.04f, pearl, Quaternion.identity, 4, 0.3f);
     }
 
     // ------------------------------------------------------------------
-    //  WINDOWS + DOOR
+    //  THE JAR (procedural lathe mesh with a doorway gap)
     // ------------------------------------------------------------------
-    void BuildWindowsAndDoor()
+    void BuildJar()
     {
-        foreach (float x in new[] { -2.25f, 2.25f })
+        MeshObject("JarGlass", JarMesh(), Vector3.zero, Quaternion.identity, Vector3.one, glass);
+
+        // Gold bands and ribs
+        Torus("JarBandMid", new Vector3(0, 2.7f, 0), JarR + 0.03f, 0.045f, gold, 64, Quaternion.identity);
+        Torus("JarBandHigh", new Vector3(0, 4.05f, 0), JarR - 0.04f, 0.04f, gold, 64, Quaternion.identity);
+        Torus("JarRim", new Vector3(0, 5.5f, 0), 2.5f, 0.12f, glass, 48, Quaternion.identity);
+
+        for (int k = 1; k < 12; k++)
         {
-            Box("WindowGlow", x, 1.95f, -3.06f, 1.0f, 1.2f, 0.1f, glow);
-            Box("WindowFrameLeft", x - 0.58f, 1.95f, -3.13f, 0.13f, 1.42f, 0.16f, wood);
-            Box("WindowFrameRight", x + 0.58f, 1.95f, -3.13f, 0.13f, 1.42f, 0.16f, wood);
-            Box("WindowFrameTop", x, 2.63f, -3.13f, 1.2f, 0.13f, 0.16f, wood);
-            Box("WindowFrameBottom", x, 1.27f, -3.13f, 1.2f, 0.13f, 0.16f, wood);
-            Box("WindowCrossVertical", x, 1.95f, -3.2f, 0.07f, 1.25f, 0.06f, gold);
-            Box("WindowCrossHorizontal", x, 1.95f, -3.2f, 1.0f, 0.07f, 0.06f, gold);
-
-            Torus("WindowHalo", new Vector3(x, 2.0f, -3.22f), 0.76f, 0.035f, gold, 32);
-            Star("WindowSparkle", new Vector3(x, 2.9f, -3.3f), 0.1f, 0.03f, starWhite, Quaternion.identity, 4, 0.3f);
-            PointLight("WindowLight", new Vector3(x, 2.0f, -3.7f), new Color(0.55f, 0.82f, 1f), 2.4f, 5f);
-
-            Box("WindowBox", x, 1.1f, -3.3f, 1.3f, 0.2f, 0.3f, wood);
-
-            for (int j = 0; j < 5; j++)
-            {
-                float fx = x - 0.5f + j * 0.25f;
-
-                Sphere("WindowBoxLeaf", fx, 1.24f, -3.3f,
-                    0.2f, 0.1f, 0.18f, leaf);
-
-                Twinkle(Star("WindowBoxBloom",
-                    new Vector3(fx, 1.36f + (j % 2) * 0.05f, -3.38f),
-                    0.13f, 0.04f, j % 2 == 0 ? pink : pearl,
-                    Quaternion.identity), 0.15f);
-            }
+            float a = -Mathf.PI * 0.5f + k * Mathf.PI * 2f / 12f;
+            Box("JarRib", Mathf.Cos(a) * (JarR + 0.03f), 2.3f, Mathf.Sin(a) * (JarR + 0.03f),
+                0.07f, 4.1f, 0.07f, gold).transform.localRotation = Quaternion.Euler(0, 90f - a * Mathf.Rad2Deg, 0);
         }
 
-        // --------------------------------------------------
-        // OPEN FAIRY ENTRANCE — everything here is decor only.
-        // The door gap itself is x = -1.0..+1.0, y = 0.19..2.95.
-        // No colliders are allowed anywhere in that volume.
-        // --------------------------------------------------
-
-        // Pillars
-        StripCollider(Box("DoorPostLeft", -1.0f, 1.3f, -3.23f, 0.18f, 2.55f, 0.22f, roofEdge));
-        StripCollider(Box("DoorPostRight", 1.0f, 1.3f, -3.23f, 0.18f, 2.55f, 0.22f, roofEdge));
-
-        // Arch spheres
-        StripCollider(Sphere("DoorArchLeft", -0.72f, 2.55f, -3.23f, 0.42f, 0.42f, 0.18f, roofEdge));
-        StripCollider(Sphere("DoorArchRight", 0.72f, 2.55f, -3.23f, 0.42f, 0.42f, 0.18f, roofEdge));
-
-        // Lintel
-        StripCollider(Box("DoorLintel", 0, 2.77f, -3.23f, 1.7f, 0.16f, 0.2f, gold));
-
-        Twinkle(Star("EntranceCrownStar",
-            new Vector3(0, 2.98f, -3.38f),
-            0.22f, 0.05f, gold, Quaternion.identity, 5, 0.45f), 0.12f);
-
-        for (int i = 0; i < 4; i++)
-        {
-            float y = 0.9f + i * 0.42f;
-
-            GameObject leftStar = CrossStar(
-                "EntranceFloatingStar",
-                new Vector3(-1.15f, y, -3.5f),
-                0.09f + i * 0.015f,
-                i % 2 == 0 ? pink : gold);
-
-            GameObject rightStar = CrossStar(
-                "EntranceFloatingStar",
-                new Vector3(1.15f, y + 0.15f, -3.5f),
-                0.09f + i * 0.015f,
-                i % 2 == 0 ? aurora : silver);
-
-            AddFloat(leftStar, 0.07f, 20f, 0.08f);
-            AddFloat(rightStar, 0.07f, -20f, 0.08f);
-        }
-
-        // Entrance steps — colliders stripped so they never block
+        // Glass shine streaks
         for (int i = 0; i < 3; i++)
         {
-            StripCollider(Box("EntranceStep", 0, 0.25f - i * 0.055f,
-                -3.45f - i * 0.42f,
-                2.15f + i * 0.45f, 0.18f, 0.5f,
-                i == 0 ? pearl : lilac));
+            float a = Mathf.Deg2Rad * (-35f + i * 28f);
+            Box("GlassShineStreak", Mathf.Cos(a) * (JarR + 0.02f), 2.9f + i * 0.2f, Mathf.Sin(a) * (JarR + 0.02f),
+                0.09f, 1.6f - i * 0.35f, 0.02f, pearl).transform.localRotation = Quaternion.Euler(0, 90f - a * Mathf.Rad2Deg, 0);
+        }
+    }
+
+    Mesh JarMesh()
+    {
+        Vector2[] prof =
+        {
+            new Vector2(3.12f, 0.10f), new Vector2(3.20f, 0.30f), new Vector2(3.20f, DoorTop), new Vector2(3.20f, 3.90f),
+            new Vector2(3.14f, 4.20f), new Vector2(2.98f, 4.50f), new Vector2(2.72f, 4.75f), new Vector2(2.54f, 4.95f),
+            new Vector2(2.49f, 5.20f), new Vector2(2.50f, 5.50f)
+        };
+
+        float step = Mathf.PI * 2f / JarSeg;
+        List<Vector3> v = new List<Vector3>();
+        List<Vector2> uv = new List<Vector2>();
+        List<int> t = new List<int>();
+
+        for (int i = 0; i < prof.Length; i++)
+        {
+            for (int j = 0; j <= JarSeg; j++)
+            {
+                float a = -Mathf.PI * 0.5f + j * step; // j = 0 starts at the front (-Z)
+                v.Add(new Vector3(Mathf.Cos(a) * prof[i].x, prof[i].y, Mathf.Sin(a) * prof[i].x));
+                uv.Add(new Vector2(j / (float)JarSeg, i / (float)(prof.Length - 1)));
+            }
         }
 
-        PointLight("DoorMoonlight",
-            new Vector3(0, 1.8f, -3.9f),
-            new Color(0.55f, 0.76f, 1f), 2.5f, 7f);
+        int stride = JarSeg + 1;
+        for (int i = 0; i < prof.Length - 1; i++)
+        {
+            bool lowRow = prof[i + 1].y <= DoorTop + 0.001f;
+            for (int j = 0; j < JarSeg; j++)
+            {
+                bool doorGap = (j == 0 || j == JarSeg - 1);
+                if (lowRow && doorGap) continue; // doorway cut-out
 
-        PointLight("EntranceWarmGlow",
-            new Vector3(0, 1.5f, -2.7f),
-            new Color(1f, 0.72f, 0.85f), 1.8f, 4f);
+                int a = i * stride + j, b = (i + 1) * stride + j, c = (i + 1) * stride + j + 1, d = i * stride + j + 1;
+                t.Add(a); t.Add(b); t.Add(c);
+                t.Add(a); t.Add(c); t.Add(d);
+            }
+        }
+
+        Mesh m = new Mesh();
+        m.name = "JarGlassMesh";
+        m.SetVertices(v);
+        m.SetUVs(0, uv);
+        m.SetTriangles(t, 0);
+        m.RecalculateNormals();
+        m.RecalculateBounds();
+        return m;
     }
 
     // ------------------------------------------------------------------
-    //  EXTERIOR MAGIC
+    //  LID (cork stopper with a moon + star on top)
+    // ------------------------------------------------------------------
+    void BuildLid()
+    {
+        Cylinder("CorkLid", 0, 5.95f, 0, 5.3f, 0.45f, 5.3f, cork);
+        Cylinder("CorkLidTop", 0, 6.42f, 0, 4.7f, 0.03f, 4.7f, darkWood);
+
+        Crescent("LidCrescentMoon", new Vector3(0, 7.25f, 0), 0.8f, 0.12f, gold, Quaternion.identity);
+        GameObject lidStar = CrossStar("LidWishStar", new Vector3(0.3f, 7.3f, 0f), 0.26f, starWhite);
+        AddFloat(lidStar, 0.06f, 25f, 0.1f);
+        PointLight("LidGlow", new Vector3(0, 7.3f, -0.5f), new Color(1f, 0.9f, 0.6f), 1.6f, 6f);
+
+        // Ribbon around the neck with a bow and a hanging star tag
+        Torus("NeckRibbon", new Vector3(0, 5.22f, 0), 2.54f, 0.07f, pink, 48, Quaternion.identity);
+        Sphere("BowLoopLeft", -0.24f, 5.22f, -2.58f, 0.3f, 0.2f, 0.12f, pink);
+        Sphere("BowLoopRight", 0.24f, 5.22f, -2.58f, 0.3f, 0.2f, 0.12f, pink);
+        Sphere("BowKnot", 0f, 5.22f, -2.6f, 0.13f, 0.13f, 0.13f, pink);
+
+        Line("TagString", new Vector3(0, 5.15f, -2.6f), new Vector3(0, 4.65f, -2.7f), 0.015f, silver);
+        GameObject tag = CrossStar("WishTagStar", new Vector3(0, 4.5f, -2.7f), 0.22f, gold);
+        AddFloat(tag, 0.05f, 20f, 0.08f);
+    }
+
+    // ------------------------------------------------------------------
+    //  DOOR (hinged, keyframe animated with easing)
+    // ------------------------------------------------------------------
+    void BuildDoor()
+    {
+        float zDoor = -Mathf.Sqrt(JarR * JarR - 0.625f * 0.625f); // chord of the doorway
+
+        // Frame
+        Box("DoorPostLeft", -0.68f, 1.3f, zDoor - 0.03f, 0.14f, 2.5f, 0.16f, gold);
+        Box("DoorPostRight", 0.68f, 1.3f, zDoor - 0.03f, 0.14f, 2.5f, 0.16f, gold);
+        Box("DoorLintel", 0, DoorTop + 0.07f, zDoor - 0.03f, 1.5f, 0.14f, 0.16f, gold);
+        Twinkle(Star("DoorCrownStar", new Vector3(0, DoorTop + 0.42f, zDoor - 0.1f), 0.26f, 0.05f, gold, Quaternion.identity), 0.12f);
+
+        // Hinged slab
+        GameObject pivot = new GameObject("DoorPivot");
+        pivot.transform.SetParent(root, false);
+        pivot.transform.localPosition = new Vector3(-0.625f, F, zDoor);
+
+        GameObject slab = Box("DoorSlab", 0, 0, 0, 1.18f, 2.3f, 0.09f, darkWood);
+        Child(slab, pivot.transform, new Vector3(0.6f, 1.15f, 0f));
+        GameObject inset = Box("DoorInset", 0, 0, 0, 0.9f, 1.95f, 0.04f, wood);
+        Child(inset, pivot.transform, new Vector3(0.6f, 1.15f, -0.055f));
+        GameObject plaque = Star("DoorStarPlaque", Vector3.zero, 0.26f, 0.03f, gold, Quaternion.identity, 5, 0.45f);
+        Child(plaque, pivot.transform, new Vector3(0.6f, 1.45f, -0.09f));
+        GameObject knob = Sphere("DoorKnob", 0, 0, 0, 0.12f, 0.12f, 0.1f, gold);
+        Child(knob, pivot.transform, new Vector3(1.05f, 1.1f, -0.09f));
+
+        BuildDoorAnimation(pivot);
+
+        // Entrance glows
+        PointLight("DoorMoonlight", new Vector3(0, 1.8f, -4.2f), new Color(0.55f, 0.76f, 1f), 2.2f, 7f);
+        PointLight("EntranceWarmGlow", new Vector3(0, 1.5f, -2.6f), new Color(1f, 0.72f, 0.85f), 1.8f, 4f);
+    }
+
+    // Real keyframes with hand-set tangents: ease-in -> swing -> overshoot -> settle.
+    void BuildDoorAnimation(GameObject pivot)
+    {
+        AnimationClip clip = new AnimationClip();
+        clip.name = "Starlight_DoorOpen";
+        clip.legacy = true;
+        clip.wrapMode = WrapMode.ClampForever;
+
+        AnimationCurve yaw = new AnimationCurve(
+            new Keyframe(0.00f, 0f, 0f, 0f),       // starts slow (ease-in)
+            new Keyframe(0.80f, 112f, 0f, 0f),     // slightly past the final angle
+            new Keyframe(1.15f, 104f, 0f, 0f));    // settles back (ease-out)
+
+        clip.SetCurve("", typeof(Transform), "localEulerAnglesRaw.x", AnimationCurve.Constant(0f, 1.15f, 0f));
+        clip.SetCurve("", typeof(Transform), "localEulerAnglesRaw.y", yaw);
+        clip.SetCurve("", typeof(Transform), "localEulerAnglesRaw.z", AnimationCurve.Constant(0f, 1.15f, 0f));
+
+        Directory.CreateDirectory("Assets/Animations");
+        string path = "Assets/Animations/Starlight_DoorOpen.anim";
+        AssetDatabase.DeleteAsset(path);
+        AssetDatabase.CreateAsset(clip, path);
+
+        Animation a = pivot.AddComponent<Animation>();
+        a.playAutomatically = false;
+        a.clip = clip;
+        a.AddClip(clip, "DoorOpen");
+
+        CottageDoor door = pivot.AddComponent<CottageDoor>();
+        door.clipName = "DoorOpen";
+    }
+
+    // ------------------------------------------------------------------
+    //  FAIRY LIGHTS wrapped around the glass
+    // ------------------------------------------------------------------
+    void BuildJarLights()
+    {
+        const int count = 56;
+        for (int i = 0; i < count; i++)
+        {
+            float t = i / (float)(count - 1);
+            float a = -Mathf.PI * 0.5f + t * Mathf.PI * 2f * 2.5f;
+            float y = 0.8f + t * 3.5f;
+            float wrapped = Mathf.Repeat(a + Mathf.PI * 0.5f + Mathf.PI, Mathf.PI * 2f) - Mathf.PI;
+            if (y < DoorTop + 0.3f && Mathf.Abs(wrapped) < 0.32f) continue; // keep the doorway clear
+
+            float rad = Mathf.Lerp(JarR + 0.07f, JarR - 0.2f, Mathf.Clamp01((y - 3.9f) / 1.0f));
+            Vector3 p = new Vector3(Mathf.Cos(a) * rad, y, Mathf.Sin(a) * rad);
+            int c = i % 3;
+            Material m = c == 0 ? pink : (c == 1 ? gold : glow);
+
+            if (i % 4 == 1) Twinkle(Star("FairyLightStar", p, 0.1f, 0.04f, m, Quaternion.LookRotation(new Vector3(-p.x, 0, -p.z)), 4, 0.35f), 0.2f);
+            else Sphere("FairyLight", p.x, p.y, p.z, 0.1f, 0.1f, 0.1f, m);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    //  INTERIOR (everything fits inside radius ~3)
+    // ------------------------------------------------------------------
+    void BuildInterior()
+    {
+        // Rug with a big eight-pointed star
+        Cylinder("RugOuter", 0, F + 0.012f, -0.4f, 3.0f, 0.012f, 3.0f, lilac);
+        Cylinder("RugInner", 0, F + 0.026f, -0.4f, 2.5f, 0.012f, 2.5f, blue);
+        Star("RugStar", new Vector3(0, F + 0.05f, -0.4f), 1.0f, 0.02f, gold, Quaternion.Euler(90f, 0, 0), 8, 0.55f);
+        Star("RugStarInner", new Vector3(0, F + 0.07f, -0.4f), 0.52f, 0.02f, silver, Quaternion.Euler(90f, 22.5f, 0), 8, 0.55f);
+        Sphere("RugPearl", 0, F + 0.09f, -0.4f, 0.16f, 0.06f, 0.16f, pearl);
+
+        // Canopy bed (back-left)
+        Box("BedFrame", -1.45f, F + 0.225f, 1.05f, 1.2f, 0.45f, 1.9f, darkWood);
+        Box("Mattress", -1.45f, F + 0.54f, 1.05f, 1.14f, 0.18f, 1.8f, pearl);
+        Box("Quilt", -1.45f, F + 0.675f, 0.65f, 1.16f, 0.09f, 1.0f, lilac);
+        Star("QuiltStar", new Vector3(-1.45f, F + 0.73f, 0.65f), 0.3f, 0.02f, gold, Quaternion.Euler(90f, 10f, 0), 5, 0.45f);
+        Box("Pillow", -1.45f, F + 0.72f, 1.75f, 0.8f, 0.16f, 0.4f, pearl);
+        Box("BedHeadboard", -1.45f, F + 0.9f, 2.05f, 1.3f, 1.1f, 0.1f, darkWood);
+        Twinkle(Star("HeadboardStar", new Vector3(-1.45f, F + 1.0f, 1.99f), 0.27f, 0.03f, gold, Quaternion.identity, 5, 0.45f), 0.1f);
+
+        foreach (float px in new[] { -2.0f, -0.9f })
+        {
+            foreach (float pz in new[] { 0.15f, 1.95f })
+            {
+                Box("Bedpost", px, F + 0.8f, pz, 0.08f, 1.6f, 0.08f, wood);
+                Sphere("BedpostFinial", px, F + 1.64f, pz, 0.14f, 0.14f, 0.14f, gold);
+            }
+            Box("BedCanopyRail", px, F + 1.6f, 1.05f, 0.08f, 0.08f, 1.9f, gold);
+            Box("BedDrape", px + (px < -1.45f ? 0.1f : -0.1f), F + 0.85f, 1.92f, 0.2f, 1.5f, 0.05f, lilac);
+        }
+        Box("BedCanopyFoot", -1.45f, F + 1.6f, 0.15f, 1.1f, 0.08f, 0.08f, gold);
+        Box("BedCanopyHead", -1.45f, F + 1.6f, 1.95f, 1.1f, 0.08f, 0.08f, gold);
+
+        Vector3[] mobile = { new Vector3(-1.8f, 0f, 0.5f), new Vector3(-1.1f, 0f, 0.9f), new Vector3(-1.6f, 0f, 1.5f) };
+        for (int i = 0; i < mobile.Length; i++)
+        {
+            Vector3 top = new Vector3(mobile[i].x, F + 1.56f, mobile[i].z);
+            Line("MobileString", top, top + Vector3.down * (0.3f + i * 0.08f), 0.01f, silver);
+            GameObject s = CrossStar("MobileStar", top + Vector3.down * (0.38f + i * 0.08f), 0.1f, i == 1 ? pink : gold);
+            AddFloat(s, 0.04f, 22f, 0.08f);
+        }
+
+        // Desk (back-right) with spell book and crystal orb
+        Box("DeskTop", 1.55f, 0.9f, 1.2f, 1.3f, 0.12f, 1.0f, wood);
+        Box("DeskPedestal", 1.55f, F + 0.39f, 1.2f, 0.95f, 0.78f, 0.8f, darkWood);
+        Box("SpellBook", 1.3f, 0.99f, 1.15f, 0.5f, 0.07f, 0.65f, pink);
+        Star("SpellBookStar", new Vector3(1.3f, 1.03f, 1.15f), 0.17f, 0.02f, gold, Quaternion.Euler(90f, 15f, 0), 5, 0.45f);
+        Cylinder("OrbStand", 1.9f, 1.0f, 1.5f, 0.24f, 0.05f, 0.24f, gold);
+        GameObject orb = Sphere("CrystalOrb", 1.9f, 1.3f, 1.5f, 0.3f, 0.3f, 0.3f, glow);
+        AddFloat(orb, 0.07f, 15f, 0.06f);
+        Torus("OrbRing", new Vector3(1.9f, 1.3f, 1.5f), 0.26f, 0.013f, gold, 32, Quaternion.Euler(70f, 0, 20f));
+
+        // Bookshelf against the back of the jar
+        Box("BookshelfBack", 0, 1.3f, 2.85f, 1.7f, 2.3f, 0.12f, darkWood);
+        for (int row = 0; row < 3; row++)
+        {
+            Box("BookshelfShelf", 0, 0.55f + row * 0.7f, 2.68f, 1.75f, 0.08f, 0.38f, wood);
+            for (int i = 0; i < 6; i++)
+            {
+                Box("FairyBook", -0.7f + i * 0.28f, 0.8f + row * 0.7f, 2.66f, 0.19f, 0.36f + (i % 2) * 0.1f, 0.24f,
+                    (i + row) % 3 == 0 ? pink : ((i + row) % 3 == 1 ? gold : teal));
+            }
+        }
+        Twinkle(Star("BookshelfStar", new Vector3(0, 2.7f, 2.77f), 0.2f, 0.03f, gold, Quaternion.identity, 5, 0.45f), 0.12f);
+
+        // Stargazing telescope (front-right)
+        Vector3 sb = new Vector3(1.9f, 1.0f, -1.5f);
+        Line("TelescopeLeg", sb, new Vector3(1.6f, F, -1.3f), 0.04f, gold);
+        Line("TelescopeLeg", sb, new Vector3(2.2f, F, -1.3f), 0.04f, gold);
+        Line("TelescopeLeg", sb, new Vector3(1.9f, F, -1.8f), 0.04f, gold);
+        Line("TelescopeTube", new Vector3(1.87f, 1.1f, -1.45f), new Vector3(1.75f, 1.75f, -2.05f), 0.15f, roofEdge);
+        Line("TelescopeBand", new Vector3(1.78f, 1.6f, -1.95f), new Vector3(1.76f, 1.7f, -2.0f), 0.17f, gold);
+
+        // Moon chandelier hanging from the cork
+        Line("ChandelierString", new Vector3(0, 5.5f, -0.4f), new Vector3(0, 4.3f, -0.4f), 0.015f, silver);
+        GameObject moon = Crescent("ChandelierCrescent", new Vector3(0, 3.95f, -0.4f), 0.45f, 0.08f, gold, Quaternion.identity);
+        AddFloat(moon, 0.03f, 0f, 0.03f);
+        for (int i = 0; i < 3; i++)
+        {
+            Vector3 top = new Vector3(-0.3f + i * 0.3f, 3.65f, -0.4f);
+            Line("ChandelierStarString", top, top + Vector3.down * (0.25f + (i % 2) * 0.1f), 0.01f, silver);
+            GameObject s = CrossStar("ChandelierStar", top + Vector3.down * (0.3f + (i % 2) * 0.1f), 0.1f, i == 1 ? pink : starWhite);
+            AddFloat(s, 0.03f, 25f, 0.08f);
+        }
+
+        // THE JAR OF STARS: floating swarm in the upper volume
+        for (int i = 0; i < 26; i++)
+        {
+            float a = Rand(0f, Mathf.PI * 2f);
+            float rr = Mathf.Sqrt(Rand(0f, 1f)) * 2.1f;
+            Vector3 p = new Vector3(Mathf.Cos(a) * rr, Rand(2.9f, 5.0f), Mathf.Sin(a) * rr);
+            GameObject s = CrossStar("JarStar", p, Rand(0.08f, 0.16f), i % 3 == 0 ? pink : (i % 3 == 1 ? gold : aurora), false);
+            AddFloat(s, Rand(0.1f, 0.25f), Rand(15f, 45f), 0.1f);
+        }
+        for (int i = 0; i < 5; i++)
+        {
+            float a = i * Mathf.PI * 2f / 5f + 0.4f;
+            GameObject big = CrossStar("JarBigStar", new Vector3(Mathf.Cos(a) * 1.5f, 4.0f + (i % 2) * 0.7f, Mathf.Sin(a) * 1.4f), 0.28f,
+                i % 2 == 0 ? gold : lilac);
+            AddFloat(big, 0.2f, 25f, 0.1f);
+        }
+
+        for (int i = 0; i < 12; i++)
+        {
+            GameObject mote = Sphere("IndoorStardust", Rand(-2.4f, 2.4f), Rand(1.5f, 3.0f), Rand(-2.0f, 2.0f), 0.05f, 0.05f, 0.05f, i % 2 == 0 ? gold : starWhite);
+            AddFloat(mote, 0.13f, 28f, 0.05f);
+        }
+
+        PointLight("InteriorWarmth", new Vector3(0, 2.0f, 0), new Color(1f, 0.8f, 0.9f), 2.6f, 8f);
+        PointLight("JarMoonlight", new Vector3(0, 4.4f, 0), new Color(0.66f, 0.72f, 1f), 2.2f, 8f);
+        PointLight("HearthGlow", new Vector3(1.4f, 1.2f, 1.0f), new Color(1f, 0.55f, 0.3f), 1.4f, 4f);
+    }
+
+    // ------------------------------------------------------------------
+    //  OUTSIDE MAGIC
     // ------------------------------------------------------------------
     void BuildExteriorMagic()
     {
-        for (int strand = 0; strand < 3; strand++)
-        {
-            float z = -3.75f - strand * 0.06f;
-
-            for (int i = 0; i < 11; i++)
-            {
-                float t = i / 10f;
-                float x = -3.9f + t * 7.8f;
-                float y = 3.14f - Mathf.Sin(t * Mathf.PI) * (0.35f + strand * 0.12f);
-                int c = (i + strand) % 3;
-                Material m = c == 0 ? pink : (c == 1 ? gold : glow);
-
-                if (i % 3 == 1)
-                    Twinkle(Star("FairyLightStar", new Vector3(x, y, z), 0.11f, 0.04f, m, Quaternion.identity, 4, 0.35f), 0.2f);
-                else
-                    Sphere("FairyLight", x, y, z, 0.10f, 0.10f, 0.10f, m);
-            }
-        }
-
-        float[] chainX = { -3.3f, -1.2f, 1.2f, 3.3f };
-        float[] chainLen = { 0.55f, 0.95f, 0.8f, 0.5f };
-        for (int i = 0; i < chainX.Length; i++)
-        {
-            Vector3 top = new Vector3(chainX[i], 3.12f, -3.95f);
-            Vector3 bottom = top + Vector3.down * chainLen[i];
-            Line("StarString", top, bottom, 0.012f, silver);
-            Star("ChainSparkle", Vector3.Lerp(top, bottom, 0.4f), 0.07f, 0.03f, starWhite, Quaternion.identity, 4, 0.3f);
-            GameObject s = CrossStar("ChainStar", bottom + Vector3.down * 0.06f, 0.13f + (i % 2) * 0.04f, i % 2 == 0 ? gold : pink);
-            AddFloat(s, 0.04f, 20f, 0.06f);
-        }
-
         for (int i = 0; i < 5; i++)
         {
-            float x = -4.4f + i * 2.2f;
-            float z = i % 2 == 0 ? -4.8f : 3.8f;
+            float a = Mathf.Deg2Rad * (30f + i * 55f);
             Material m = i % 4 == 0 ? teal : (i % 4 == 1 ? lilac : (i % 4 == 2 ? pink : gold));
+            Vector3 p = new Vector3(Mathf.Cos(a) * 5.6f, 2.4f + (i % 2) * 0.8f, Mathf.Sin(a) * 5.6f);
 
-            GameObject shard = CrossStar("FloatingStarShard", new Vector3(x, 2.4f + (i % 2) * 0.6f, z), 0.4f, m);
+            GameObject shard = CrossStar("FloatingStarShard", p, 0.4f, m);
             AddFloat(shard, 0.24f, 22f, 0.08f);
-            PointLight("StarShardGlow", shard.transform.localPosition, new Color(0.6f, 0.8f, 1f), 1.1f, 3.5f);
+            PointLight("StarShardGlow", p, new Color(0.6f, 0.8f, 1f), 1.1f, 3.5f);
         }
-
-        PointLight("CottageWarmth", new Vector3(0, 3.0f, -1.0f), new Color(1f, 0.73f, 0.82f), 4.2f, 11f);
-        PointLight("DoorMoonlight", new Vector3(0, 2.7f, -4.2f), new Color(0.55f, 0.76f, 1f), 2.5f, 7f);
     }
 
     // ------------------------------------------------------------------
@@ -429,29 +470,37 @@ public class StarlightCottageBuilder : MonoBehaviour
         {
             float x = -5.0f + i * 1.0f;
             if (Mathf.Abs(x) < 1.2f) continue; // keep the path clear
-            float z = -5.6f - Mathf.Sin(i * 0.7f) * 0.6f;
+            float z = -5.8f - Mathf.Sin(i * 0.7f) * 0.6f;
             Flower(x, z, 0.8f + (i % 3) * 0.25f, i % 3, i % 3 == 0);
+        }
+
+        for (int i = 0; i < 9; i++)
+        {
+            float a = 0.15f + i * 0.58f;
+            float x = Mathf.Cos(a) * 5.0f, z = Mathf.Sin(a) * 5.0f;
+            if (z < -3.0f) continue;
+            Flower(x, z, 0.9f + (i % 3) * 0.2f, (i + 1) % 3, i % 3 == 0);
         }
 
         for (int i = 0; i < 5; i++)
         {
-            float x = 4.0f + (i % 2) * 0.85f;
-            float z = -5.0f - i * 0.8f;
+            float x = 4.3f + (i % 2) * 0.85f;
+            float z = -5.2f - i * 0.8f;
 
             Cylinder("MushroomStem", x, 0.32f, z, 0.22f, 0.34f, 0.22f, pearl);
             Sphere("MushroomCap", x, 0.67f, z, 0.52f, 0.28f, 0.52f, i % 2 == 0 ? pink : lilac);
 
             for (int j = 0; j < 3; j++)
-                Sphere("MushroomSpots", x - 0.18f + j * 0.17f, 0.84f, z - 0.04f,
-                    0.07f, 0.035f, 0.07f, pearl);
+                Sphere("MushroomSpots", x - 0.18f + j * 0.17f, 0.84f, z - 0.04f, 0.07f, 0.035f, 0.07f, pearl);
 
             PointLight("MushroomGlow", new Vector3(x, 0.85f, z), new Color(0.65f, 0.5f, 1f), 0.7f, 2.2f);
         }
 
-        Tree(-5.1f, -2.5f, 3.5f);
-        Tree(5.0f, 1.2f, 3.8f);
+        Tree(-6.8f, -2.0f, 5.0f);
+        Tree(6.8f, 1.5f, 5.4f);
 
-        Vector3 gate = new Vector3(0, 1.55f, -6.9f);
+        // Moon gate over the path
+        Vector3 gate = new Vector3(0, 1.55f, -7.6f);
         Torus("MoonGate", gate, 1.5f, 0.07f, leaf, 56);
         Torus("MoonGateGoldThread", gate + new Vector3(0, 0, -0.06f), 1.5f, 0.025f, gold, 56);
 
@@ -461,29 +510,34 @@ public class StarlightCottageBuilder : MonoBehaviour
             Vector3 p = gate + new Vector3(Mathf.Cos(a) * 1.5f, Mathf.Sin(a) * 1.5f, -0.1f);
             if (p.y < 0.2f) continue;
             Material m = i % 3 == 0 ? pink : (i % 3 == 1 ? gold : pearl);
-            Twinkle(Star("GateBlossom", p, Rand(0.09f, 0.16f), 0.04f, m,
-                Quaternion.Euler(0, 0, Rand(0f, 72f)), 5, 0.45f), 0.15f);
+            Twinkle(Star("GateBlossom", p, Rand(0.09f, 0.16f), 0.04f, m, Quaternion.Euler(0, 0, Rand(0f, 72f)), 5, 0.45f), 0.15f);
         }
 
-        Line("GateMoonString", new Vector3(0, 3.0f, -6.95f), new Vector3(0, 2.4f, -6.95f), 0.015f, silver);
-        GameObject gateMoon = Crescent("GateCrescent", new Vector3(0, 2.1f, -6.95f), 0.3f, 0.07f, silver, Quaternion.identity);
+        Line("GateMoonString", new Vector3(0, 3.0f, -7.65f), new Vector3(0, 2.4f, -7.65f), 0.015f, silver);
+        GameObject gateMoon = Crescent("GateCrescent", new Vector3(0, 2.1f, -7.65f), 0.3f, 0.07f, silver, Quaternion.identity);
         AddFloat(gateMoon, 0.04f, 0f, 0.03f);
-        Star("GateCrescentStar", new Vector3(0.12f, 2.1f, -6.97f), 0.08f, 0.04f, gold, Quaternion.identity, 4, 0.3f);
+        Star("GateCrescentStar", new Vector3(0.12f, 2.1f, -7.67f), 0.08f, 0.04f, gold, Quaternion.identity, 4, 0.3f);
 
+        // Blender-made star lanterns along the path (falls back to a floating star if the FBX is missing)
         for (int i = 0; i < 4; i++)
         {
             float x = (i % 2 == 0 ? -1.7f : 1.7f);
-            float z = i < 2 ? -4.9f : -6.0f;
+            float z = i < 2 ? -5.3f : -6.5f;
+            Vector3 pos = new Vector3(x, 0f, z);
 
-            Cylinder("LanternPost", x, 0.9f, z, 0.09f, 0.85f, 0.09f, darkWood);
-            GameObject lantern = CrossStar("LanternStar", new Vector3(x, 1.95f, z), 0.22f, gold);
-            AddFloat(lantern, 0.05f, 25f, 0.08f);
+            GameObject lantern = LanternModel(pos, i * 40f, 0.85f);
+            if (lantern == null)
+            {
+                Cylinder("LanternPost", x, 0.9f, z, 0.09f, 0.85f, 0.09f, darkWood);
+                GameObject fallback = CrossStar("LanternStar", new Vector3(x, 1.95f, z), 0.22f, gold);
+                AddFloat(fallback, 0.05f, 25f, 0.08f);
+            }
             if (i % 2 == 0)
-                PointLight("LanternLight", new Vector3(x, 1.95f, z), new Color(1f, 0.85f, 0.55f), 1.2f, 4f);
+                PointLight("LanternLight", new Vector3(x, 1.9f, z), new Color(1f, 0.85f, 0.55f), 1.2f, 4f);
         }
 
         for (int i = 0; i < 9; i++)
-            Twinkle(Star("PathSparkle", new Vector3(Mathf.Sin(i * 0.65f) * 0.55f, 0.28f, -4.3f - i * 0.5f),
+            Twinkle(Star("PathSparkle", new Vector3(Mathf.Sin(i * 0.65f) * 0.55f, 0.18f, -4.8f - i * 0.5f),
                 0.07f, 0.02f, glow, Quaternion.Euler(90f, i * 20f, 0), 4, 0.3f), 0.25f);
     }
 
@@ -513,21 +567,21 @@ public class StarlightCottageBuilder : MonoBehaviour
 
     void Tree(float x, float z, float height)
     {
-        Cylinder("FairyTreeTrunk", x, height * 0.42f, z, 0.22f, height * 0.45f, 0.22f, wood);
-        Sphere("FairyTreeCanopy", x, height * 0.9f, z, 1.0f, 1.1f, 0.95f, leaf);
-        Sphere("CanopyHighlight", x - 0.28f, height * 1.02f, z - 0.18f, 0.48f, 0.5f, 0.45f, teal);
+        Cylinder("FairyTreeTrunk", x, height * 0.42f, z, 0.26f, height * 0.45f, 0.26f, wood);
+        Sphere("FairyTreeCanopy", x, height * 0.9f, z, 1.5f, 1.4f, 1.4f, leaf);
+        Sphere("CanopyHighlight", x - 0.4f, height * 1.0f, z - 0.25f, 0.7f, 0.7f, 0.65f, teal);
 
         for (int i = 0; i < 6; i++)
         {
             float a = i * Mathf.PI / 3f;
-            Sphere("TreeBlossom", x + Mathf.Cos(a) * 0.72f, height * 0.95f, z + Mathf.Sin(a) * 0.68f,
-                0.17f, 0.17f, 0.17f, i % 2 == 0 ? pink : gold);
+            Sphere("TreeBlossom", x + Mathf.Cos(a) * 1.0f, height * 0.93f, z + Mathf.Sin(a) * 0.95f,
+                0.19f, 0.19f, 0.19f, i % 2 == 0 ? pink : gold);
         }
 
         for (int i = 0; i < 8; i++)
         {
             float a = i * Mathf.PI * 2f / 8f + 0.3f;
-            Vector3 top = new Vector3(x + Mathf.Cos(a) * 0.85f, height * 0.78f, z + Mathf.Sin(a) * 0.8f);
+            Vector3 top = new Vector3(x + Mathf.Cos(a) * 1.1f, height * 0.78f, z + Mathf.Sin(a) * 1.05f);
             Vector3 bottom = top + Vector3.down * Rand(0.3f, 0.6f);
             Line("OrnamentString", top, bottom, 0.012f, silver);
             GameObject s = CrossStar("TreeOrnamentStar", bottom + Vector3.down * 0.05f, 0.11f,
@@ -535,233 +589,100 @@ public class StarlightCottageBuilder : MonoBehaviour
             AddFloat(s, 0.03f, 15f, 0.08f);
         }
 
-        GameObject topper = CrossStar("TreeTopStar", new Vector3(x, height * 1.28f, z), 0.28f, gold);
+        GameObject topper = CrossStar("TreeTopStar", new Vector3(x, height * 1.25f, z), 0.28f, gold);
         AddFloat(topper, 0.05f, 20f, 0.08f);
     }
 
     // ------------------------------------------------------------------
-    //  INTERIOR
+    //  BLENDER PROP + PBR MATERIAL
     // ------------------------------------------------------------------
-    void BuildInterior()
+    GameObject LanternModel(Vector3 pos, float yaw, float scale)
     {
-        for (int i = 0; i < 14; i++)
-            Box("Floorboard", -3.1f + i * 0.48f, 0.25f, 0, 0.46f, 0.025f, 5.7f, i % 2 == 0 ? wood : floor);
+        GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/StarLantern.fbx");
+        if (prefab == null) return null;
 
-        Box("BackWallpaper", 0, 1.8f, 2.77f, 6.6f, 2.8f, 0.02f, blue);
-        Box("LeftWallpaper", -3.28f, 1.8f, 0, 0.02f, 2.8f, 5.6f, blue);
-        Box("RightWallpaper", 3.28f, 1.8f, 0, 0.02f, 2.8f, 5.6f, blue);
+        GameObject inst = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
+        inst.name = "StarLantern";
+        inst.transform.SetParent(root, false);
+        inst.transform.localPosition = pos;
+        inst.transform.localRotation = Quaternion.Euler(0, yaw, 0);
+        inst.transform.localScale = Vector3.one * scale;
 
-        BuildStarryCeiling();
-        if (wallpaperStars) BuildWallStars();
+        Material pbr = PbrBrassMat();
+        foreach (Renderer r in inst.GetComponentsInChildren<Renderer>())
+            r.sharedMaterial = pbr;
 
-        Cylinder("RugOuter", 0, 0.31f, -0.3f, 3.0f, 0.025f, 2.6f, lilac);
-        Cylinder("RugInner", 0, 0.34f, -0.3f, 2.5f, 0.025f, 2.1f, blue);
-        Star("RugStar", new Vector3(0, 0.365f, -0.3f), 1.05f, 0.02f, gold, Quaternion.Euler(90f, 0, 0), 8, 0.55f);
-        Star("RugStarInner", new Vector3(0, 0.385f, -0.3f), 0.55f, 0.02f, silver, Quaternion.Euler(90f, 22.5f, 0), 8, 0.55f);
-        Sphere("RugPearl", 0, 0.4f, -0.3f, 0.16f, 0.06f, 0.16f, pearl);
-
-        for (int i = 0; i < 12; i++)
-        {
-            float a = i * Mathf.PI / 6f;
-            Star("RugConstellation", new Vector3(Mathf.Cos(a) * 1.15f, 0.355f, -0.3f + Mathf.Sin(a) * 0.95f),
-                0.08f, 0.02f, i % 2 == 0 ? gold : starWhite, Quaternion.Euler(90f, 0, 0), 4, 0.3f);
-        }
-
-        Box("BedFrame", -2.45f, 0.58f, 0.45f, 1.45f, 0.45f, 2.25f, darkWood);
-        Box("Mattress", -2.45f, 0.86f, 0.45f, 1.38f, 0.18f, 2.12f, pearl);
-        Box("Quilt", -2.45f, 0.99f, -0.05f, 1.4f, 0.09f, 1.15f, lilac);
-        Star("QuiltStar", new Vector3(-2.45f, 1.05f, -0.05f), 0.35f, 0.02f, gold, Quaternion.Euler(90f, 10f, 0), 5, 0.45f);
-        Box("Pillow", -2.45f, 1.0f, 1.15f, 0.92f, 0.16f, 0.48f, pearl);
-
-        Box("BedHeadboard", -2.45f, 1.3f, 1.6f, 1.5f, 1.1f, 0.1f, darkWood);
-        Twinkle(Star("HeadboardStar", new Vector3(-2.45f, 1.4f, 1.54f), 0.3f, 0.03f, gold, Quaternion.identity, 5, 0.45f), 0.1f);
-
-        foreach (float x in new[] { -3.1f, -1.8f })
-        {
-            Box("Bedpost", x, 1.55f, -0.55f, 0.09f, 1.6f, 0.09f, wood);
-            Sphere("BedpostFinial", x, 2.38f, -0.55f, 0.16f, 0.16f, 0.16f, gold);
-            Box("Bedpost", x, 1.55f, 1.55f, 0.09f, 1.6f, 0.09f, wood);
-            Sphere("BedpostFinial", x, 2.38f, 1.55f, 0.16f, 0.16f, 0.16f, gold);
-            Box("BedCanopyRail", x, 2.34f, 0.5f, 0.1f, 0.1f, 2.2f, gold);
-            Box("BedDrape", x + (x < -2.45f ? 0.12f : -0.12f), 1.5f, 1.5f, 0.22f, 1.6f, 0.05f, lilac);
-        }
-
-        Box("BedCanopy", -2.45f, 2.34f, -0.55f, 1.45f, 0.1f, 0.12f, gold);
-        Box("BedCanopyBack", -2.45f, 2.34f, 1.55f, 1.45f, 0.1f, 0.12f, gold);
-
-        for (int i = 0; i < 8; i++)
-            Sphere("BedCanopyLight", -3.1f + (i % 2) * 1.3f, 2.25f, -0.4f + (i / 2) * 0.62f,
-                0.07f, 0.07f, 0.07f, i % 2 == 0 ? pink : glow);
-
-        Vector3[] mobile =
-        {
-            new Vector3(-2.75f, 2.75f, 0.1f), new Vector3(-2.2f, 2.6f, 0.7f),
-            new Vector3(-2.5f, 2.85f, 1.1f), new Vector3(-2.15f, 2.7f, -0.2f)
-        };
-        foreach (Vector3 m in mobile)
-        {
-            Line("MobileString", new Vector3(m.x, 3.06f, m.z), m + Vector3.up * 0.1f, 0.01f, silver);
-            GameObject s = CrossStar("MobileStar", m, 0.13f, m.z > 0.5f ? pink : gold);
-            AddFloat(s, 0.05f, 22f, 0.08f);
-        }
-
-        Box("DeskTop", 2.45f, 1.05f, 0.2f, 1.55f, 0.14f, 1.75f, wood);
-        Box("DeskPedestal", 2.45f, 0.63f, 0.2f, 1.15f, 0.75f, 1.35f, darkWood);
-        Box("SpellBook", 2.35f, 1.17f, 0.1f, 0.65f, 0.08f, 0.82f, pink);
-        Star("SpellBookStar", new Vector3(2.35f, 1.225f, 0.1f), 0.2f, 0.02f, gold, Quaternion.Euler(90f, 15f, 0), 5, 0.45f);
-
-        Cylinder("OrbStand", 2.7f, 1.2f, 0.5f, 0.28f, 0.06f, 0.28f, gold);
-        GameObject orb = Sphere("CrystalOrb", 2.7f, 1.55f, 0.5f, 0.34f, 0.34f, 0.34f, glow);
-        AddFloat(orb, 0.08f, 15f, 0.06f);
-        Torus("OrbRing", new Vector3(2.7f, 1.55f, 0.5f), 0.3f, 0.015f, gold, 32, Quaternion.Euler(70f, 0, 20f));
-
-        Vector3 scopeBase = new Vector3(2.0f, 1.0f, -2.2f);
-        Line("TelescopeLeg", scopeBase, new Vector3(1.7f, 0.26f, -2.0f), 0.04f, gold);
-        Line("TelescopeLeg", scopeBase, new Vector3(2.3f, 0.26f, -2.0f), 0.04f, gold);
-        Line("TelescopeLeg", scopeBase, new Vector3(2.0f, 0.26f, -2.6f), 0.04f, gold);
-        Line("TelescopeTube", new Vector3(1.97f, 1.1f, -2.15f), new Vector3(2.15f, 1.75f, -2.75f), 0.15f, roofEdge);
-        Line("TelescopeBand", new Vector3(2.1f, 1.57f, -2.6f), new Vector3(2.13f, 1.68f, -2.7f), 0.17f, gold);
-        Sphere("TelescopeEyepiece", 1.95f, 1.05f, -2.1f, 0.1f, 0.1f, 0.1f, gold);
-
-        Box("BookshelfBack", 0, 1.55f, 2.64f, 2.2f, 2.5f, 0.14f, darkWood);
-        Twinkle(Star("BookshelfStar", new Vector3(0, 2.98f, 2.5f), 0.18f, 0.03f, gold, Quaternion.identity, 5, 0.45f), 0.12f);
-
-        for (int row = 0; row < 3; row++)
-        {
-            Box("BookshelfShelf", 0, 0.65f + row * 0.72f, 2.48f, 2.25f, 0.09f, 0.42f, wood);
-
-            for (int i = 0; i < 7; i++)
-            {
-                float x = -0.92f + i * 0.29f;
-
-                Box("FairyBook", x, 0.9f + row * 0.72f, 2.43f,
-                    0.19f, 0.38f + (i % 2) * 0.12f, 0.25f,
-                    (i + row) % 3 == 0 ? pink : ((i + row) % 3 == 1 ? gold : teal));
-            }
-        }
-
-        Box("FireplaceBody", 3.0f, 0.88f, -1.85f, 0.65f, 1.5f, 1.25f, darkWood);
-        Box("FireplaceOpening", 3.0f, 0.72f, -1.18f, 0.42f, 0.78f, 0.08f, roof);
-        Sphere("HearthFlame", 3.0f, 0.76f, -1.25f, 0.2f, 0.38f, 0.12f, gold);
-        Box("FireplaceMantle", 3.0f, 1.68f, -1.85f, 0.9f, 0.16f, 1.5f, pearl);
-
-        for (int i = 0; i < 2; i++)
-        {
-            float cz = i == 0 ? -2.3f : -1.4f;
-            Cylinder("MantleCandle", 3.0f, 1.82f, cz, 0.07f, 0.14f, 0.07f, pearl);
-            Sphere("MantleCandleFlame", 3.0f, 2.0f, cz, 0.06f, 0.1f, 0.06f, gold);
-        }
-        Star("FireplaceWallStar", new Vector3(3.22f, 2.4f, -1.85f), 0.3f, 0.03f, gold, Quaternion.LookRotation(Vector3.right), 5, 0.45f);
-
-        PointLight("HearthGlow", new Vector3(2.6f, 1.0f, -1.3f), new Color(1f, 0.5f, 0.28f), 2.2f, 4f);
-
-        Line("ChandelierString", new Vector3(0, 3.07f, -0.3f), new Vector3(0, 2.55f, -0.3f), 0.015f, silver);
-        GameObject moon = Crescent("ChandelierCrescent", new Vector3(0, 2.25f, -0.3f), 0.4f, 0.08f, gold, Quaternion.identity);
-        AddFloat(moon, 0.03f, 0f, 0.03f);
-        for (int i = 0; i < 3; i++)
-        {
-            float cx = -0.3f + i * 0.3f;
-            Vector3 top = new Vector3(cx, 2.1f - Mathf.Abs(i - 1) * 0.05f, -0.3f);
-            Line("ChandelierStarString", top, top + Vector3.down * (0.25f + i % 2 * 0.1f), 0.01f, silver);
-            GameObject s = CrossStar("ChandelierStar", top + Vector3.down * (0.3f + i % 2 * 0.1f), 0.1f, i == 1 ? pink : starWhite);
-            AddFloat(s, 0.03f, 25f, 0.08f);
-        }
-
-        for (int i = 0; i < 7; i++)
-        {
-            float x = -2.6f + i * 0.85f;
-            Sphere("CeilingFairyLight", x, 2.85f - Mathf.Sin(i / 6f * Mathf.PI) * 0.18f, 2.55f,
-                0.1f, 0.1f, 0.1f, i % 2 == 0 ? gold : glow);
-        }
-
-        for (int i = 0; i < 14; i++)
-        {
-            float x = Rand(-2.7f, 2.7f);
-            float z = Rand(-2.3f, 2.3f);
-
-            GameObject mote = Sphere("IndoorStardust", x, Rand(1.8f, 2.8f), z, 0.055f, 0.055f, 0.055f, i % 2 == 0 ? gold : starWhite);
-            AddFloat(mote, 0.13f, 28f, 0.05f);
-        }
-
-        PointLight("InteriorMoonlight", new Vector3(0, 2.65f, 0), new Color(0.66f, 0.72f, 1f), 2.4f, 7f);
+        return inst;
     }
 
-    void BuildStarryCeiling()
+    // Albedo + normal map + metallic/smoothness map (all generated procedurally, see BlenderSource/gen_textures.py)
+    Material PbrBrassMat()
     {
-        const float y = 3.055f;
-        Box("StarCeiling", 0, 3.1f, 0, 6.6f, 0.06f, 5.6f, midnight);
-        Quaternion down = Quaternion.Euler(-90f, 0, 0);
+        const string dir = "Assets/Textures/StarLantern/";
+        string albedoP = dir + "StarLantern_Albedo.png";
+        string normalP = dir + "StarLantern_Normal.png";
+        string msP = dir + "StarLantern_MetallicSmoothness.png";
 
-        Vector2[] dipper =
-        {
-            new Vector2(-2.6f, 1.9f), new Vector2(-1.9f, 1.6f), new Vector2(-1.3f, 1.7f),
-            new Vector2(-0.7f, 1.5f), new Vector2(-0.2f, 1.45f), new Vector2(-0.15f, 0.75f), new Vector2(-0.75f, 0.8f)
-        };
-        for (int i = 0; i < dipper.Length; i++)
-        {
-            Vector3 p = new Vector3(dipper[i].x, y, dipper[i].y);
-            Star("CeilingConstellationStar", p, 0.1f + (i % 3) * 0.03f, 0.02f, i % 2 == 0 ? starWhite : gold, down, 4, 0.3f);
-            if (i < dipper.Length - 1)
-                Line("ConstellationLine", p, new Vector3(dipper[i + 1].x, y, dipper[i + 1].y), 0.012f, silver);
-        }
-        Line("ConstellationLine", new Vector3(dipper[6].x, y, dipper[6].y), new Vector3(dipper[3].x, y, dipper[3].y), 0.012f, silver);
+        SetupTexture(albedoP, false, true);
+        SetupTexture(normalP, true, false);
+        SetupTexture(msP, false, false);
 
-        Vector2[] cass =
+        Texture2D albedo = AssetDatabase.LoadAssetAtPath<Texture2D>(albedoP);
+        Texture2D normal = AssetDatabase.LoadAssetAtPath<Texture2D>(normalP);
+        Texture2D ms = AssetDatabase.LoadAssetAtPath<Texture2D>(msP);
+
+        Material m = Mat("Starlight_LanternBrass", "FFE9B0", 0f);
+        if (m == null) return null;
+
+        if (albedo != null) { m.SetTexture("_BaseMap", albedo); m.SetTexture("_MainTex", albedo); m.color = Color.white; }
+        if (normal != null)
         {
-            new Vector2(1.2f, -1.8f), new Vector2(1.6f, -1.2f), new Vector2(2.0f, -1.7f),
-            new Vector2(2.4f, -1.1f), new Vector2(2.75f, -1.6f)
-        };
-        for (int i = 0; i < cass.Length; i++)
+            m.SetTexture("_BumpMap", normal);
+            m.SetFloat("_BumpScale", 1f);
+            m.EnableKeyword("_NORMALMAP");
+        }
+        if (ms != null)
         {
-            Vector3 p = new Vector3(cass[i].x, y, cass[i].y);
-            Star("CeilingConstellationStar", p, 0.11f, 0.02f, i % 2 == 0 ? pink : starWhite, down, 4, 0.3f);
-            if (i < cass.Length - 1)
-                Line("ConstellationLine", p, new Vector3(cass[i + 1].x, y, cass[i + 1].y), 0.012f, silver);
+            m.SetTexture("_MetallicGlossMap", ms);
+            m.SetFloat("_Metallic", 1f);
+            m.SetFloat("_Smoothness", 1f);
+            m.SetFloat("_GlossMapScale", 1f);
+            m.EnableKeyword("_METALLICSPECGLOSSMAP");
+            m.EnableKeyword("_METALLICGLOSSMAP");
         }
 
-        for (int i = 0; i < 40; i++)
-        {
-            Twinkle(Star("CeilingDust", new Vector3(Rand(-3.0f, 3.0f), y, Rand(-2.5f, 2.5f)),
-                Rand(0.03f, 0.07f), 0.015f, i % 4 == 0 ? gold : starWhite, down, 4, 0.3f), Rand(0.1f, 0.3f));
-        }
+        m.EnableKeyword("_EMISSION");
+        m.SetColor("_EmissionColor", new Color(1f, 0.82f, 0.45f) * 0.35f);
+        EditorUtility.SetDirty(m);
+        return m;
     }
 
-    void BuildWallStars()
+    void SetupTexture(string path, bool isNormal, bool srgb)
     {
-        Material[] mats = { starWhite, gold, silver, pink };
+        TextureImporter ti = AssetImporter.GetAtPath(path) as TextureImporter;
+        if (ti == null) return;
 
-        int placed = 0;
-        while (placed < 28)
-        {
-            float x = Rand(-3.0f, 3.0f), y = Rand(1.0f, 2.95f);
-            if (Mathf.Abs(x) < 1.3f && y < 2.95f) continue;
-            Twinkle(Star("WallStar", new Vector3(x, y, 2.745f), Rand(0.05f, 0.13f), 0.015f,
-                mats[placed % mats.Length], Quaternion.identity, 4 + (placed % 2), 0.35f), 0.15f);
-            placed++;
-        }
-
-        for (int i = 0; i < 14; i++)
-        {
-            float y = Rand(1.5f, 2.95f), z = Rand(-2.6f, 2.6f);
-            Star("WallStar", new Vector3(-3.265f, y, z), Rand(0.05f, 0.12f), 0.015f, mats[i % mats.Length],
-                Quaternion.LookRotation(Vector3.left), 4, 0.35f);
-            Star("WallStar", new Vector3(3.265f, y + 0.1f, z), Rand(0.05f, 0.12f), 0.015f, mats[(i + 1) % mats.Length],
-                Quaternion.LookRotation(Vector3.right), 4, 0.35f);
-        }
+        bool changed = false;
+        if (isNormal && ti.textureType != TextureImporterType.NormalMap) { ti.textureType = TextureImporterType.NormalMap; changed = true; }
+        if (!isNormal && ti.sRGBTexture != srgb) { ti.sRGBTexture = srgb; changed = true; }
+        if (changed) ti.SaveAndReimport();
     }
 
+    // ------------------------------------------------------------------
+    //  PARTICLES
+    // ------------------------------------------------------------------
     void BuildAtmosphere()
     {
         if (!sparkleParticles) return;
 
-        Sparkles("CottageStardust", new Vector3(0, 2.6f, -0.5f), new Vector3(10f, 4f, 9f),
+        Sparkles("CottageStardust", new Vector3(0, 3.5f, -0.5f), new Vector3(11f, 7f, 10f),
             new Color(1f, 0.9f, 0.6f, 0.9f), 14f, 0.22f, 7f, 0.25f);
-        Sparkles("TowerStardust", new Vector3(2.45f, 6.2f, 1f), new Vector3(1.4f, 1.5f, 1.4f),
+        Sparkles("JarStardust", new Vector3(0, 3.8f, 0), new Vector3(5.2f, 3.2f, 5.2f),
+            new Color(0.8f, 0.95f, 1f, 0.9f), 10f, 0.14f, 6f, 0.12f);
+        Sparkles("LidStardust", new Vector3(0, 7.6f, 0), new Vector3(2.5f, 1.5f, 2.5f),
             new Color(0.7f, 1f, 1f, 0.9f), 8f, 0.16f, 4f, 0.35f);
-        Sparkles("GardenFireflies", new Vector3(0, 0.9f, -6f), new Vector3(10f, 1.6f, 4f),
+        Sparkles("GardenFireflies", new Vector3(0, 0.9f, -6.5f), new Vector3(11f, 1.6f, 5f),
             new Color(1f, 0.85f, 0.5f, 1f), 6f, 0.14f, 6f, 0.1f);
-        Sparkles("InteriorStardust", new Vector3(0, 1.8f, 0), new Vector3(5.8f, 2.4f, 4.8f),
-            new Color(1f, 0.95f, 0.8f, 0.8f), 5f, 0.09f, 6f, 0.05f);
     }
 
     void Sparkles(string n, Vector3 pos, Vector3 box, Color color, float rate, float size, float life, float rise)
@@ -805,6 +726,67 @@ public class StarlightCottageBuilder : MonoBehaviour
 
         ParticleSystemRenderer pr = go.GetComponent<ParticleSystemRenderer>();
         pr.sharedMaterial = SparkleMat();
+    }
+
+    // ------------------------------------------------------------------
+    //  LIGHT PROBES + REFLECTION PROBE (bake with Generate Lighting)
+    // ------------------------------------------------------------------
+    void BuildProbes()
+    {
+        GameObject lp = new GameObject("StarlightLightProbes");
+        lp.transform.SetParent(root, false);
+        LightProbeGroup group = lp.AddComponent<LightProbeGroup>();
+
+        List<Vector3> pts = new List<Vector3>();
+        foreach (float y in new[] { 0.6f, 1.8f, 3.0f, 4.4f })
+            for (int x = -2; x <= 2; x += 2)
+                for (int z = -2; z <= 2; z += 2)
+                    pts.Add(new Vector3(x, y, z));
+
+        pts.Add(new Vector3(0f, 1.2f, -3.8f));            // doorstep
+        pts.Add(new Vector3(-1.5f, 1.0f, -5.2f));
+        pts.Add(new Vector3(1.5f, 1.0f, -5.2f));
+        pts.Add(new Vector3(0f, 1.2f, -6.8f));            // under the moon gate
+        pts.Add(new Vector3(-4.5f, 1.2f, 0f));
+        pts.Add(new Vector3(4.5f, 1.2f, 0f));
+        pts.Add(new Vector3(0f, 7.0f, 0f));               // lid
+        group.probePositions = pts.ToArray();
+
+        GameObject rpGo = new GameObject("JarReflectionProbe");
+        rpGo.transform.SetParent(root, false);
+        rpGo.transform.localPosition = new Vector3(0f, 2.8f, 0f);
+        ReflectionProbe rp = rpGo.AddComponent<ReflectionProbe>();
+        rp.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked;
+        rp.size = new Vector3(7.4f, 6.4f, 7.4f);
+        rp.boxProjection = true;
+        rp.resolution = 128;
+        rp.intensity = 1f;
+    }
+
+    // ------------------------------------------------------------------
+    //  COLLIDERS: only the floor, ramp and glass wall (with a doorway gap) are solid
+    // ------------------------------------------------------------------
+    void BuildSolids()
+    {
+        float step = Mathf.PI * 2f / JarSeg;
+        for (int j = 1; j < JarSeg - 1; j++) // j = 0 and JarSeg-1 are the doorway
+        {
+            float a = -Mathf.PI * 0.5f + (j + 0.5f) * step;
+            GameObject w = new GameObject("Solid_JarWall");
+            w.transform.SetParent(root, false);
+            w.transform.localPosition = new Vector3(Mathf.Cos(a) * (JarR + 0.1f), 2.4f, Mathf.Sin(a) * (JarR + 0.1f));
+            w.transform.localRotation = Quaternion.Euler(0, 90f - a * Mathf.Rad2Deg, 0);
+            w.AddComponent<BoxCollider>().size = new Vector3(0.72f, 4.6f, 0.2f);
+        }
+    }
+
+    void StripNonSolidColliders()
+    {
+        foreach (Collider c in root.GetComponentsInChildren<Collider>(true))
+        {
+            if (c != null && !c.gameObject.name.StartsWith("Solid_"))
+                DestroyImmediate(c);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -983,6 +965,7 @@ public class StarlightCottageBuilder : MonoBehaviour
         return go;
     }
 
+    // Default rotation stands the ring upright (facing Z). Pass Quaternion.identity for a flat ring.
     GameObject Torus(string n, Vector3 pos, float radius, float thickness, Material mat, int segments, Quaternion? rot = null)
     {
         GameObject go = new GameObject(n);
@@ -1068,6 +1051,12 @@ public class StarlightCottageBuilder : MonoBehaviour
         return a + (float)rng.NextDouble() * (b - a);
     }
 
+    void Child(GameObject go, Transform parent, Vector3 localPos)
+    {
+        go.transform.SetParent(parent, false);
+        go.transform.localPosition = localPos;
+    }
+
     GameObject Box(string n, float x, float y, float z, float sx, float sy, float sz, Material m)
     {
         return Make(PrimitiveType.Cube, n, new Vector3(x, y, z), new Vector3(sx, sy, sz), m);
@@ -1092,11 +1081,6 @@ public class StarlightCottageBuilder : MonoBehaviour
         return go;
     }
 
-    static readonly string[] decorOnly =
-    {
-        "Light", "Star", "Sparkle", "Mote", "Rune", "Dust", "Line", "String", "Blossom", "Wisp", "Drape"
-    };
-
     GameObject Make(PrimitiveType type, string n, Vector3 pos, Vector3 scale, Material mat)
     {
         GameObject go = GameObject.CreatePrimitive(type);
@@ -1104,19 +1088,8 @@ public class StarlightCottageBuilder : MonoBehaviour
         go.transform.SetParent(root, false);
         go.transform.localPosition = pos;
         go.transform.localScale = scale;
-
         SetMaterial(go, mat);
-
-        Collider col = go.GetComponent<Collider>();
-        if (col != null)
-        {
-            foreach (string key in decorOnly)
-            {
-                if (n.Contains(key)) { DestroyImmediate(col); break; }
-            }
-        }
-
-        return go;
+        return go; // colliders are stripped at the end (only "Solid_" objects keep theirs)
     }
 
     void PointLight(string n, Vector3 pos, Color color, float intensity, float range)
@@ -1134,17 +1107,6 @@ public class StarlightCottageBuilder : MonoBehaviour
     }
 
     // ------------------------------------------------------------------
-    //  COLLIDER HELPERS
-    // ------------------------------------------------------------------
-    void StripCollider(GameObject go)
-    {
-        if (go == null) return;
-        Collider[] cols = go.GetComponentsInChildren<Collider>(true);
-        foreach (Collider c in cols)
-            DestroyImmediate(c);
-    }
-
-    // ------------------------------------------------------------------
     //  MATERIALS + PROCEDURAL GLOW TEXTURE
     // ------------------------------------------------------------------
     Material Mat(string n, string hex, float emission = 0f)
@@ -1155,11 +1117,11 @@ public class StarlightCottageBuilder : MonoBehaviour
         string path = folder + "/" + n + ".mat";
         Material m = AssetDatabase.LoadAssetAtPath<Material>(path);
 
+        Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null) shader = Shader.Find("Standard");
+
         if (m == null)
         {
-            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
-            if (shader == null) shader = Shader.Find("Standard");
-
             if (shader == null)
             {
                 Debug.LogError("No compatible shader found for " + n);
@@ -1168,6 +1130,10 @@ public class StarlightCottageBuilder : MonoBehaviour
 
             m = new Material(shader);
             AssetDatabase.CreateAsset(m, path);
+        }
+        else if (shader != null && m.shader != shader)
+        {
+            m.shader = shader; // e.g. a material that used to be a Phong one
         }
 
         ColorUtility.TryParseHtmlString("#" + hex, out Color c);
@@ -1183,6 +1149,63 @@ public class StarlightCottageBuilder : MonoBehaviour
         {
             m.DisableKeyword("_EMISSION");
             m.SetColor("_EmissionColor", Color.black);
+        }
+
+        EditorUtility.SetDirty(m);
+        return m;
+    }
+
+    // Material using the custom Starlight/LambertBlinnPhong shader.
+    Material PhongMat(string n, string hex, float emission, float shininess, float specStrength, float alpha = 1f, float rim = 0f)
+    {
+        Shader sh = Shader.Find("Starlight/LambertBlinnPhong");
+        if (sh == null)
+        {
+            Debug.LogError("Shader 'Starlight/LambertBlinnPhong' not found - import Assets/Shaders/StarlightLambertBlinnPhong.shader first. Using a plain Lit material instead.");
+            return Mat(n, hex, emission);
+        }
+
+        Directory.CreateDirectory("Assets/Materials");
+        string path = "Assets/Materials/" + n + ".mat";
+        Material m = AssetDatabase.LoadAssetAtPath<Material>(path);
+
+        if (m == null)
+        {
+            m = new Material(sh);
+            AssetDatabase.CreateAsset(m, path);
+        }
+        else if (m.shader != sh)
+        {
+            m.shader = sh;
+        }
+
+        ColorUtility.TryParseHtmlString("#" + hex, out Color c);
+        Color baseCol = c; baseCol.a = alpha;
+        m.SetColor("_BaseColor", baseCol);
+        m.SetColor("_SpecColor", new Color(1f, 0.95f, 0.85f, 1f));
+        m.SetFloat("_Shininess", shininess);
+        m.SetFloat("_SpecStrength", specStrength);
+        m.SetColor("_EmissionColor", emission > 0f ? c * emission : Color.black);
+        m.SetColor("_RimColor", new Color(0.65f, 0.85f, 1f, 1f));
+        m.SetFloat("_RimStrength", rim);
+
+        if (alpha < 0.999f)
+        {
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetFloat("_Cull", 0f); // double-sided glass
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.renderQueue = 3000;
+        }
+        else
+        {
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.One);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.Zero);
+            m.SetFloat("_ZWrite", 1f);
+            m.SetFloat("_Cull", 2f);
+            m.SetOverrideTag("RenderType", "Opaque");
+            m.renderQueue = -1;
         }
 
         EditorUtility.SetDirty(m);
@@ -1214,6 +1237,7 @@ public class StarlightCottageBuilder : MonoBehaviour
         return m;
     }
 
+    // Procedural soft star-flare sprite: radial glow plus a four-point cross.
     Texture2D GlowTexture()
     {
         string path = "Assets/Textures/Starlight_Glow.png";
