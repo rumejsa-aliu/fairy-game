@@ -12,6 +12,7 @@ public class GardenerFairyStyle : MonoBehaviour
         Transform old = transform.Find("FairyDetails");
         if (old != null) UnityEditor.Undo.DestroyObjectImmediate(old.gameObject);
         RemoveOldParts();
+        glassMat = null;
         Random.InitState(9);
         root = new GameObject("FairyDetails").transform;
         root.SetParent(transform, false);
@@ -158,7 +159,7 @@ public class GardenerFairyStyle : MonoBehaviour
     {
         Vector3 c = new Vector3(4.6f, 0, 0.5f);
         Part(PrimitiveType.Cube, c + new Vector3(0, 0.15f, 0), new Vector3(2f, 0.3f, 2.4f), Mat("Path"));
-        Part(PrimitiveType.Cube, c + new Vector3(0, 1.05f, 0), new Vector3(1.8f, 1.5f, 2.2f), Mat("GreenGlass"));
+        Part(PrimitiveType.Cube, c + new Vector3(0, 1.05f, 0), new Vector3(1.8f, 1.5f, 2.2f), Glass());
         foreach (float x in new[] { -0.9f, 0.9f })
         {
             foreach (float z in new[] { -1.1f, 0f, 1.1f })
@@ -166,8 +167,8 @@ public class GardenerFairyStyle : MonoBehaviour
             Part(PrimitiveType.Cube, c + new Vector3(x, 1.82f, 0), new Vector3(0.08f, 0.08f, 2.3f), Mat("White"));
         }
         // glass roof
-        Part(PrimitiveType.Cube, c + new Vector3(-0.47f, 2.15f, 0), new Vector3(1.15f, 0.06f, 2.3f), Mat("GreenGlass"), new Vector3(0, 0, 35));
-        Part(PrimitiveType.Cube, c + new Vector3(0.47f, 2.15f, 0), new Vector3(1.15f, 0.06f, 2.3f), Mat("GreenGlass"), new Vector3(0, 0, -35));
+        Part(PrimitiveType.Cube, c + new Vector3(-0.47f, 2.15f, 0), new Vector3(1.15f, 0.06f, 2.3f), Glass(), new Vector3(0, 0, 35));
+        Part(PrimitiveType.Cube, c + new Vector3(0.47f, 2.15f, 0), new Vector3(1.15f, 0.06f, 2.3f), Glass(), new Vector3(0, 0, -35));
         Part(PrimitiveType.Cube, c + new Vector3(0, 2.5f, 0), new Vector3(0.1f, 0.1f, 2.4f), Mat("White"));
 
         for (int i = 0; i < 6; i++)
@@ -238,6 +239,42 @@ public class GardenerFairyStyle : MonoBehaviour
         go.GetComponent<Renderer>().sharedMaterial = m;
         DestroyImmediate(go.GetComponent<Collider>());
         return go;
+    }
+
+    // see-through green glass for the greenhouse (creates the material the first time)
+    Material glassMat;
+    Material Glass()
+    {
+        if (glassMat != null) return glassMat;
+
+        const string path = "Assets/Materials/GreenGlass.mat";
+        Material m = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (m == null)
+        {
+            m = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+            UnityEditor.AssetDatabase.CreateAsset(m, path);
+        }
+
+        // switch the URP Lit material to "Transparent"
+        m.SetFloat("_Surface", 1f);
+        m.SetFloat("_Blend", 0f);
+        m.SetFloat("_SrcBlend", 5f);   // SrcAlpha
+        m.SetFloat("_DstBlend", 10f);  // OneMinusSrcAlpha
+        m.SetFloat("_ZWrite", 0f);
+        m.SetOverrideTag("RenderType", "Transparent");
+        m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        m.renderQueue = 3000;
+        m.SetShaderPassEnabled("ShadowCaster", false);   // glass casts no shadow
+
+        Color c = new Color(0.65f, 1f, 0.8f, 0.22f);     // last number = how see-through (lower = clearer)
+        m.SetColor("_BaseColor", c);
+        m.color = c;
+        m.SetFloat("_Smoothness", 0.9f);
+
+        UnityEditor.EditorUtility.SetDirty(m);
+        UnityEditor.AssetDatabase.SaveAssets();
+        glassMat = m;
+        return m;
     }
 
     Material Mat(string n)

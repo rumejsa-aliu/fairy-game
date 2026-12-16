@@ -4,17 +4,30 @@ using UnityEditor;
 #endif
 
 // Builds a yellow-and-black bee house: wooden stand, striped skep hive, flowers, and flying bees.
-// Use: add to an empty GameObject, then right-click the component header -> "Build Bee House".
+// Use: add to an empty GameObject, drag the cottage into "Cottage", then right-click the
+// component header -> "Build Bee House" (it places itself OUTSIDE the cottage automatically).
 public class BeeHouseBuilder : MonoBehaviour
 {
     public int beeCount = 5;
     public int seed = 3;
 
+    [Header("Placement")]
+    public Transform cottage;   // drag the Gardener cottage here
+    // Which side of the cottage the hive goes on (tick = left, untick = right).
+    public bool leftSide = true;
+    // How much free space to leave between the cottage's right edge (greenhouse included) and the hive.
+    public float clearance = 2.6f;
+    // Slide along the cottage front/back (negative = toward the front, where the path is).
+    public float sideShift = -1.5f;
+    public bool snapToGround = true;
+
+    Material fallbackMat;
+
     Material LoadMat(string matName)
     {
 #if UNITY_EDITOR
         Material m = AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/" + matName + ".mat");
-        if (m == null) Debug.LogWarning("Missing material: " + matName);
+        if (m == null) Debug.LogWarning("Missing material: " + matName + " (using a plain fallback so it doesn't turn magenta)");
         return m;
 #else
         return null;
@@ -48,7 +61,8 @@ public class BeeHouseBuilder : MonoBehaviour
         go.transform.SetParent(parent, false);
         go.transform.localPosition = localPos;
         go.transform.localScale = localScale;
-        if (mat != null) go.GetComponent<Renderer>().sharedMaterial = mat;
+        // A null material leaves Unity's built-in default, which renders MAGENTA in URP. Always assign something.
+        go.GetComponent<Renderer>().sharedMaterial = mat != null ? mat : fallbackMat;
         DestroyImmediate(go.GetComponent<Collider>());
         return go;
     }
@@ -63,6 +77,7 @@ public class BeeHouseBuilder : MonoBehaviour
 
         Random.InitState(seed);
 
+        fallbackMat = GetOrCreateMat("BeeFallbackWhite", new Color(0.95f, 0.93f, 0.88f));
         Material yellow = GetOrCreateMat("BeeYellow", new Color(1f, 0.8f, 0.1f));
         Material black = GetOrCreateMat("BeeBlack", new Color(0.08f, 0.07f, 0.06f));
         Material wood = LoadMat("DarkWood");
@@ -147,6 +162,84 @@ public class BeeHouseBuilder : MonoBehaviour
         bc.center = new Vector3(0f, 1.1f, 0f);
         bc.size = new Vector3(1.6f, 2.2f, 1.6f);
 
+        if (cottage != null) PlaceOutside();
+
         Debug.Log("Bee house built!");
+    }
+
+    // Moves the bee house to the LEFT (or right) side of the cottage, beyond everything that belongs to it
+    // (walls, greenhouse, fence...), so it can never end up inside. Works whatever the cottage's
+    // scale or rotation is, because it measures the real size of the cottage.
+    [ContextMenu("Place Outside Cottage")]
+    public void PlaceOutside()
+    {
+        if (cottage == null)
+        {
+            Debug.LogWarning("BeeHouseBuilder: drag the Gardener cottage into the 'Cottage' field first.");
+            return;
+        }
+
+        // 1. how far does the cottage stick out on the chosen side?
+        Vector3 side = leftSide ? -cottage.right : cottage.right;
+        float maxRight = 0f;
+        foreach (Renderer r in CottageRenderers())
+        {
+            Bounds b = r.bounds;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = b.center + Vector3.Scale(b.extents,
+                    new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                maxRight = Mathf.Max(maxRight, Vector3.Dot(corner - cottage.position, side));
+            }
+        }
+
+        // 2. start just beyond that, then keep sliding away until nothing overlaps
+        float dist = maxRight + clearance;
+        Vector3 p = Vector3.zero;
+        for (int attempt = 0; attempt < 12; attempt++)
+        {
+            p = cottage.position + side * dist + cottage.forward * sideShift;
+            p = Ground(p);
+
+            Bounds mine = new Bounds(p + Vector3.up * 1.3f, new Vector3(4.2f, 2.6f, 4.2f)); // hive + flowers + bee orbit
+            bool hit = false;
+            foreach (Renderer r in CottageRenderers())
+                if (r.bounds.Intersects(mine)) { hit = true; break; }
+
+            if (!hit) break;
+            dist += 0.6f;
+        }
+
+        transform.position = p;
+        transform.rotation = Quaternion.Euler(0f, cottage.eulerAngles.y, 0f); // entrance faces the same way as the cottage front
+    }
+
+    // every visible part of the cottage, except this bee house and particles
+    System.Collections.Generic.List<Renderer> CottageRenderers()
+    {
+        var list = new System.Collections.Generic.List<Renderer>();
+        foreach (Renderer r in cottage.GetComponentsInChildren<Renderer>())
+        {
+            if (r.transform.IsChildOf(transform)) continue;       // ourselves
+            if (r is ParticleSystemRenderer || r is TrailRenderer) continue;
+            list.Add(r);
+        }
+        return list;
+    }
+
+    Vector3 Ground(Vector3 p)
+    {
+        if (!snapToGround) return p;
+
+        // temporarily switch off our own collider so the ray can't hit it
+        Collider own = GetComponent<Collider>();
+        bool wasOn = own != null && own.enabled;
+        if (own != null) own.enabled = false;
+
+        if (Physics.Raycast(p + Vector3.up * 30f, Vector3.down, out RaycastHit hit, 80f, ~0, QueryTriggerInteraction.Ignore))
+            p.y = hit.point.y;
+
+        if (own != null) own.enabled = wasOn;
+        return p;
     }
 }
