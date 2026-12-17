@@ -1,86 +1,179 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
+// THE ENDING. Lives in the "Welcome" scene, which is loaded after the player collects
+// all three keepsakes. The three fairies fly from their cottages to the Starlight Cottage
+// (the player's new home), then keep circling the player while the camera swings around.
+// Uses REAL time (unscaled) and forces the game running, so it can never freeze.
 public class WelcomeCeremony : MonoBehaviour
 {
-    // order: gardener, explorer, potion
-    Transform[] fairies = new Transform[3];
-    Vector3[] starts = { new Vector3(-10, 1.5f, 2), new Vector3(10, 1.5f, 2), new Vector3(5, 1.5f, 9) };
-    Vector3[] curves = { new Vector3(-8, 4, -6), new Vector3(8, 4, -6), new Vector3(9, 4, -3) };
-    Vector3[] ends = { new Vector3(-2.3f, 1.5f, -3.4f), new Vector3(2.3f, 1.5f, -3.4f), new Vector3(0, 2.5f, -2.8f) };
+    class Fairy
+    {
+        public Transform t;
+        public Vector3 start, curve;
+        public Transform wingL, wingR;   // only for the simple fallback fairy
+        public float baseAngle;
+        public float phase;
+    }
+
+    Fairy[] fairies = new Fairy[3];   // order: gardener, explorer, potion
     List<Light> glows = new List<Light>();
-    Transform cam;
+    Transform cam, player;
+    ParticleSystem sparkles;
+    bool burst;
     float timer;
+
+    // the stage: in front of the Starlight Cottage door
+    Vector3 origin = new Vector3(9f, 0f, 0f);
+    Quaternion rot = Quaternion.identity;
+
+    Vector3 W(float x, float y, float z) { return origin + rot * new Vector3(x, y, z); }
+
+    bool ready;
+    bool stageFound;
+
+    // The ceremony starts ITSELF whenever the Welcome scene loads, even if the scene
+    // has no WelcomeCeremony object in it. No scene setup needed.
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    static void Hook()
+    {
+        SceneManager.sceneLoaded -= OnLoaded;
+        SceneManager.sceneLoaded += OnLoaded;
+        OnLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);   // in case we started in this scene
+    }
+
+    static void OnLoaded(Scene scene, LoadSceneMode mode)
+    {
+        if (!string.Equals(scene.name, GameProgress.WelcomeScene, System.StringComparison.OrdinalIgnoreCase)) return;
+        if (FindFirstObjectByType<WelcomeCeremony>() != null) return;
+
+        Debug.Log("WelcomeCeremony: none in the scene, creating one.");
+        new GameObject("WelcomeCeremony").AddComponent<WelcomeCeremony>();
+    }
 
     void Awake()
     {
-        // switch off gameplay scripts (LightSwitch off = fairy lights stay lit)
+        try
+        {
+            Setup();
+            ready = true;
+        }
+        catch (System.Exception e)
+        {
+            Debug.LogError("WelcomeCeremony failed to set up: " + e);
+        }
+    }
+
+    void Setup()
+    {
+        Time.timeScale = 1f;   // never start frozen
+
+        // switch off every gameplay script that could fight with us
         foreach (MonoBehaviour script in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
         {
+            if (script == null || script == this) continue;
             string n = script.GetType().Name;
-            if (n == "TempPlayer" || n == "LightSwitch" || n.Contains("Quest") || n.Contains("Watering"))
+            if (n == "TempPlayer" || n == "LightSwitch" || n == "WelcomeScene"
+                || n.Contains("Quest") || n.Contains("Watering")
+                || n.Contains("Reveal") || n.Contains("Clearing"))
                 script.enabled = false;
         }
-        cam = Camera.main.transform;
 
-        string[] names = { "GardenerFairy", "ExplorerFairy", "PotionFairy" };
-        for (int i = 0; i < 3; i++)
-        {
-            GameObject found = GameObject.Find(names[i]);
-            fairies[i] = found != null ? found.transform : SimpleFairy(names[i]);
-            MagicFloat hover = fairies[i].GetComponent<MagicFloat>();
-            if (hover != null) hover.enabled = false;   // we move them ourselves
-            fairies[i].position = starts[i];
-        }
+        // the Starlight cottage must simply be there in the ending
+        foreach (Transform tr in FindObjectsByType<Transform>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            if (tr.name == "CottageVisuals") tr.gameObject.SetActive(true);
 
-        // the player becomes the fourth fairy
-        GameObject player = GameObject.Find("Player");
-        if (player != null)
-        {
-            player.transform.SetPositionAndRotation(new Vector3(0, 1, -4.8f), Quaternion.identity);
-            player.GetComponent<Renderer>().enabled = true;
-            foreach (float side in new[] { -1f, 1f })
-            {
-                Transform wing = Ball(player.transform, new Vector3(side * 0.8f, 0.2f, 0.3f), new Vector3(0.9f, 1.3f, 0.06f), new Color(0.75f, 0.95f, 1f));
-                wing.localRotation = Quaternion.Euler(0, 0, -side * 35);
-            }
-        }
+        FindStage();
+        if (!stageFound) Debug.LogWarning("WelcomeCeremony: no Starlight cottage in this scene. The Welcome scene is probably an OLD copy: open the village scene and run Fairy > Make Welcome Scene.");
 
-        LightTheTree();
+        Camera mainCam = Camera.main != null ? Camera.main : FindFirstObjectByType<Camera>();
+        cam = mainCam != null ? mainCam.transform : null;
+
+        BuildFairies();
+        BuildPlayer();
+        BuildLightsAndSparkles();
+
+        Debug.Log("WelcomeCeremony started at " + origin);
     }
 
-    void Update()
+    void FindStage()
     {
-        timer += Time.deltaTime;
-        float fly = Mathf.SmoothStep(0, 1, timer / 5f);     // ease in and out
-        float zoom = Mathf.SmoothStep(0, 1, timer / 12f);
+        Transform home = null;
+
+        foreach (MonoBehaviour m in FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (m != null && m.GetType().Name == "StarlightCottageBuilder") { home = m.transform; break; }
+        }
+        if (home == null)
+        {
+            GameObject g = GameObject.Find("StarlightCottage");
+            if (g != null) home = g.transform;
+        }
+
+        if (home != null)
+        {
+            stageFound = true;
+            origin = new Vector3(home.position.x, 0f, home.position.z);
+            rot = Quaternion.Euler(0f, home.eulerAngles.y, 0f);
+        }
+    }
+
+    void BuildFairies()
+    {
+        string[] names = { "GardenerFairy", "ExplorerFairy", "PotionFairy" };
+        Vector3[] fallbackStart = { W(-16, 2, 6), W(-4, 2, 16), W(-18, 2, -8) };
 
         for (int i = 0; i < 3; i++)
         {
-            // Bezier curve from the cottage to the tree
-            Vector3 a = Vector3.Lerp(starts[i], curves[i], fly);
-            Vector3 b = Vector3.Lerp(curves[i], ends[i], fly);
-            fairies[i].position = Vector3.Lerp(a, b, fly) + Vector3.up * Mathf.Sin(timer * 2f + i) * 0.15f;
+            Fairy f = new Fairy();
+            GameObject found = GameObject.Find(names[i]);
 
-            // turn to face the camera
-            Vector3 away = fairies[i].position - cam.position;
-            away.y = 0;
-            fairies[i].rotation = Quaternion.Slerp(fairies[i].rotation, Quaternion.LookRotation(away), 4f * Time.deltaTime);
+            if (found != null)
+            {
+                f.t = found.transform;
+                f.start = f.t.position;
+                MagicFloat hover = f.t.GetComponent<MagicFloat>();
+                if (hover != null) hover.enabled = false;   // we move them ourselves
+            }
+            else
+            {
+                f.t = SimpleFairy(names[i], i, out f.wingL, out f.wingR);
+                f.start = fallbackStart[i];
+            }
+
+            f.t.gameObject.SetActive(true);
+            f.t.position = f.start;
+            f.curve = (f.start + W(0, 0, -7)) * 0.5f + Vector3.up * 7f;   // high arc between home and stage
+            f.baseAngle = i * 120f + 20f;
+            f.phase = i * 2.1f;
+            fairies[i] = f;
         }
-
-        cam.position = Vector3.Lerp(new Vector3(0, 6, -17), new Vector3(0, 3, -11), zoom);
-        cam.LookAt(new Vector3(0, 1.6f, -2.5f));
-
-        foreach (Light glow in glows) glow.intensity = zoom * 8f;
     }
 
-    void LightTheTree()
+    void BuildPlayer()
+    {
+        GameObject p = GameObject.Find("Player");
+        if (p == null) return;
+        player = p.transform;
+
+        CharacterController cc = p.GetComponent<CharacterController>();
+        if (cc != null) cc.enabled = false;
+
+        Renderer r = p.GetComponent<Renderer>();
+        if (r != null) r.enabled = true;
+
+        // she has no wings yet: they grow when the fairies arrive (see Update)
+    }
+
+    void BuildLightsAndSparkles()
     {
         Color[] colors = { new Color(1f, 0.55f, 0.75f), new Color(1f, 0.83f, 0.4f), new Color(0.7f, 0.6f, 1f) };
+
         for (int i = 0; i < 6; i++)
         {
-            Light glow = new GameObject("TreeGlow").AddComponent<Light>();
-            glow.transform.position = Quaternion.Euler(0, i * 60, 0) * new Vector3(0, 3.5f + i % 2, 2.8f);
+            Light glow = new GameObject("StageGlow").AddComponent<Light>();
+            glow.transform.position = W(Mathf.Cos(i * 1.047f) * 4f, 3f + i % 2, -7f + Mathf.Sin(i * 1.047f) * 4f);
             glow.type = LightType.Point;
             glow.color = colors[i % 3];
             glow.range = 9f;
@@ -88,34 +181,125 @@ public class WelcomeCeremony : MonoBehaviour
             glows.Add(glow);
         }
 
-        // rising sparkles
-        GameObject sparkles = new GameObject("WelcomeSparkles");
-        sparkles.transform.SetPositionAndRotation(new Vector3(0, 0.3f, -1), Quaternion.Euler(-90, 0, 0));
-        ParticleSystem ps = sparkles.AddComponent<ParticleSystem>();
-        var main = ps.main;
+        GameObject sp = new GameObject("WelcomeSparkles");
+        sp.transform.SetPositionAndRotation(W(0, 0.3f, -7f), Quaternion.Euler(-90, 0, 0));
+        sparkles = sp.AddComponent<ParticleSystem>();
+
+        var main = sparkles.main;
         main.startLifetime = 5f;
         main.startSpeed = 0.8f;
         main.startSize = 0.15f;
         main.startColor = new Color(1f, 0.85f, 0.5f);
-        var emission = ps.emission;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+
+        var emission = sparkles.emission;
         emission.rateOverTime = 40f;
-        var shape = ps.shape;
+
+        var shape = sparkles.shape;
         shape.shapeType = ParticleSystemShapeType.Box;
         shape.scale = new Vector3(9, 5, 0.5f);
 
+        ParticleSystemRenderer pr = sp.GetComponent<ParticleSystemRenderer>();
         GameObject flies = GameObject.Find("Fireflies");
-        if (flies != null)
-            sparkles.GetComponent<ParticleSystemRenderer>().sharedMaterial = flies.GetComponent<ParticleSystemRenderer>().sharedMaterial;
+        ParticleSystemRenderer fr = flies != null ? flies.GetComponent<ParticleSystemRenderer>() : null;
+        if (fr != null && fr.sharedMaterial != null) pr.sharedMaterial = fr.sharedMaterial;
+        else pr.sharedMaterial = new Material(Shader.Find("Sprites/Default"));
     }
 
-    // used only if a fairy with that name is not found
-    Transform SimpleFairy(string fairyName)
+    void Update()
     {
+        if (!ready) return;
+        timer += Time.unscaledDeltaTime;
+
+        float fly = Mathf.SmoothStep(0f, 1f, (timer - 1.5f) / 5.5f);    // 1.5s to 7s: fly in
+        float zoom = Mathf.SmoothStep(0f, 1f, timer / 14f);
+
+        Vector3 ringCentre = W(0, 2.4f, -7f);
+
+        for (int i = 0; i < 3; i++)
+        {
+            Fairy f = fairies[i];
+            if (f == null || f.t == null) continue;
+
+            // where the fairy circles once it arrives (keeps moving forever)
+            float a = (f.baseAngle + timer * 14f) * Mathf.Deg2Rad;
+            Vector3 orbit = ringCentre + rot * new Vector3(Mathf.Cos(a) * 3.6f, Mathf.Sin(timer * 1.6f + f.phase) * 0.35f, Mathf.Sin(a) * 3.6f);
+
+            // Bezier curve from the fairy's cottage to its orbit spot
+            Vector3 p0 = Vector3.Lerp(f.start, f.curve, fly);
+            Vector3 p1 = Vector3.Lerp(f.curve, orbit, fly);
+            f.t.position = Vector3.Lerp(p0, p1, fly);
+
+            // turn to face the camera
+            if (cam != null)
+            {
+                Vector3 toCam = cam.position - f.t.position;
+                toCam.y = 0;
+                if (toCam.sqrMagnitude > 0.01f)
+                    f.t.rotation = Quaternion.Slerp(f.t.rotation, Quaternion.LookRotation(toCam), 4f * Time.unscaledDeltaTime);
+            }
+
+            // wing flap (simple fairies only)
+            float flap = 30f + 22f * Mathf.Sin(timer * 14f + f.phase);
+            if (f.wingL != null) f.wingL.localRotation = Quaternion.Euler(0, 0, flap);
+            if (f.wingR != null) f.wingR.localRotation = Quaternion.Euler(0, 0, -flap);
+        }
+
+        // the player (fourth fairy) hovers at the door and watches
+        if (player != null)
+        {
+            player.position = W(0, 1.3f + Mathf.Sin(timer * 1.8f) * 0.15f, -6f);
+            if (cam != null)
+            {
+                Vector3 toCam = cam.position - player.position;
+                toCam.y = 0;
+                if (toCam.sqrMagnitude > 0.01f)
+                    player.rotation = Quaternion.LookRotation(toCam);
+            }
+        }
+
+        // one big burst of sparkles when the fairies arrive
+        if (!burst && timer > 6.5f && sparkles != null)
+        {
+            burst = true;
+            sparkles.Emit(150);
+
+            // the fairies give her her wings
+            FairyStyler styler = FindFirstObjectByType<FairyStyler>();
+            if (styler != null) styler.GrowWings(player);
+        }
+
+        // camera: swings slowly side to side while coming closer
+        if (cam != null)
+        {
+            float dist = Mathf.Lerp(19f, 11f, zoom);
+            float swing = Mathf.Sin(timer * 0.15f) * 0.4f;
+            Vector3 camPos = W(Mathf.Sin(swing) * dist, Mathf.Lerp(7f, 3.4f, zoom), -7f - Mathf.Cos(swing) * dist);
+            cam.position = camPos;
+            cam.LookAt(W(0, Mathf.Lerp(3.2f, 2.3f, zoom), -4.5f));
+        }
+
+        foreach (Light g in glows) g.intensity = zoom * 8f;
+    }
+
+    // a small cute fairy, used only if the real one is not found by name
+    Transform SimpleFairy(string fairyName, int index, out Transform wingL, out Transform wingR)
+    {
+        Color[] dress = { new Color(0.95f, 0.6f, 0.75f), new Color(1f, 0.8f, 0.4f), new Color(0.7f, 0.6f, 1f) };
+
         Transform f = new GameObject(fairyName).transform;
-        Ball(f, Vector3.zero, new Vector3(0.45f, 0.65f, 0.45f), new Color(0.9f, 0.6f, 0.7f));
+        Ball(f, Vector3.zero, new Vector3(0.45f, 0.65f, 0.45f), dress[index % 3]);
         Ball(f, new Vector3(0, 0.52f, 0), Vector3.one * 0.38f, new Color(0.91f, 0.72f, 0.58f));
-        foreach (float side in new[] { -1f, 1f })
-            Ball(f, new Vector3(side * 0.42f, 0.2f, 0.18f), new Vector3(0.55f, 0.8f, 0.04f), new Color(1f, 0.85f, 0.9f));
+        wingL = Ball(f, new Vector3(-0.42f, 0.2f, -0.18f), new Vector3(0.55f, 0.8f, 0.04f), new Color(1f, 0.85f, 0.9f));
+        wingR = Ball(f, new Vector3(0.42f, 0.2f, -0.18f), new Vector3(0.55f, 0.8f, 0.04f), new Color(1f, 0.85f, 0.9f));
+
+        Light l = new GameObject("Glow").AddComponent<Light>();
+        l.transform.SetParent(f, false);
+        l.transform.localPosition = new Vector3(0, 0.3f, 0.4f);
+        l.type = LightType.Point;
+        l.color = dress[index % 3];
+        l.intensity = 4f;
+        l.range = 5f;
         return f;
     }
 

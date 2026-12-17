@@ -10,13 +10,22 @@ public class TempPlayer : MonoBehaviour
     CharacterController controller;
     CottageBuilder[] houses;
 
+    public float gravity = 20f;
+
+    // read by the fairy animation (FairyWalk)
+    [HideInInspector] public bool flying;   // in the air using her wings
+    [HideInInspector] public float rise;    // -1 going down, 0 level, +1 going up
+
     float yaw;
     float pitch;
+    float verticalVelocity;
+    Vector3 spawn;
     bool firstPerson = true;
 
     void Start()
     {
         controller = GetComponent<CharacterController>();
+        spawn = transform.position;
         houses = FindObjectsByType<CottageBuilder>(FindObjectsSortMode.None);
 
         Camera cam = Camera.main;
@@ -48,6 +57,9 @@ public class TempPlayer : MonoBehaviour
             pitch = Mathf.Clamp(pitch - look.y, -70f, 70f);
         }
 
+        // the fairy body turns with the view
+        transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+
         Vector3 move = Vector3.zero;
 
         if (key.wKey.isPressed) move.z += 1f;
@@ -57,15 +69,58 @@ public class TempPlayer : MonoBehaviour
 
         // W always moves in the direction the player is looking.
         move = Quaternion.Euler(0f, yaw, 0f) * move;
+        move = move.normalized * speed;
 
-        if (key.spaceKey.isPressed) move.y += 1f;
-        if (key.leftShiftKey.isPressed) move.y -= 1f;
+        // Flying is only possible once she has her wings.
+        bool canFly = FairyStyler.PlayerHasWings;
 
-        controller.Move(move.normalized * speed * Time.deltaTime);
+        rise = 0f;
+        if (canFly)
+        {
+            if (key.spaceKey.isPressed) rise += 1f;
+            if (key.leftShiftKey.isPressed) rise -= 1f;
+        }
+
+        if (!canFly)
+            flying = false;
+        else if (rise > 0f)
+            flying = true;                                     // taking off
+        else if (flying && controller.isGrounded)
+            flying = false;                                    // touched down
+
+        if (flying)
+        {
+            move.y = rise * speed;                             // up, down, or hover
+            verticalVelocity = 0f;
+        }
+        else
+        {
+            // walking: gravity keeps her on the ground
+            if (controller.isGrounded && verticalVelocity < 0f)
+                verticalVelocity = -2f;
+
+            verticalVelocity -= gravity * Time.deltaTime;
+            move.y = verticalVelocity;
+        }
+
+        controller.Move(move * Time.deltaTime);
 
         Vector3 p = transform.position;
-        p.y = Mathf.Clamp(p.y, 0.6f, 6f);
-        transform.position = p;
+
+        if (p.y > 6f)
+        {
+            p.y = 6f;
+            transform.position = p;
+        }
+
+        // safety net: if she ever falls out of the world, bring her back
+        if (p.y < -20f)
+        {
+            controller.enabled = false;
+            transform.position = spawn;
+            controller.enabled = true;
+            verticalVelocity = 0f;
+        }
     }
 
     // Runs after Update so the camera follows the newest position.
@@ -74,10 +129,20 @@ public class TempPlayer : MonoBehaviour
         Camera cam = Camera.main;
         if (cam == null) return;
 
-        Renderer playerRenderer = GetComponent<Renderer>();
+        // the styled fairy body (FairyLook) is hidden in first person, shown in third person
+        Transform fairyLook = transform.Find("FairyLook");
 
-        if (playerRenderer != null)
-            playerRenderer.enabled = !firstPerson;
+        if (fairyLook != null)
+        {
+            fairyLook.gameObject.SetActive(!firstPerson);
+        }
+        else
+        {
+            Renderer playerRenderer = GetComponent<Renderer>();
+
+            if (playerRenderer != null)
+                playerRenderer.enabled = !firstPerson;
+        }
 
         cam.fieldOfView = firstPerson ? 75f : 60f;
 

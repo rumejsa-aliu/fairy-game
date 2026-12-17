@@ -7,6 +7,7 @@ using UnityEngine.InputSystem;
 // Put this on the GardenerCottage object.
 // Quest: talk to the fairy, get a watering can, fill it at the pond,
 // water three drooping flowers, then get the Blossom Seed.
+
 [DefaultExecutionOrder(10)]
 public class GardenerQuest : MonoBehaviour
 {
@@ -17,12 +18,14 @@ public class GardenerQuest : MonoBehaviour
 
     [Header("Where things are (x, z in the GardenerCottage's local space)")]
     public Vector2 fairySpot = new Vector2(1.4f, 0.8f);
+
     public Vector2[] flowerSpots =
     {
         new Vector2(-1.5f, 1.5f),
         new Vector2(1.5f, 1.6f),
         new Vector2(-0.2f, -1.6f)
     };
+
     public float floorOffset = 0f;
 
     [Header("Look")]
@@ -54,7 +57,13 @@ public class GardenerQuest : MonoBehaviour
         public Vector3 pos;
     }
 
-    enum Target { None, Fairy, Pond, Flower }
+    enum Target
+    {
+        None,
+        Fairy,
+        Pond,
+        Flower
+    }
 
     Target target = Target.None;
     Flower targetFlower;
@@ -82,7 +91,9 @@ public class GardenerQuest : MonoBehaviour
     void Start()
     {
         GameObject p = GameObject.Find("Player");
-        if (p != null) player = p.transform;
+
+        if (p != null)
+            player = p.transform;
 
         GameObject tmp = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         baseMat = tmp.GetComponent<Renderer>().sharedMaterial;
@@ -93,8 +104,10 @@ public class GardenerQuest : MonoBehaviour
         if (oldFlowers != null)
         {
             foreach (Transform t in oldFlowers)
+            {
                 if (t != null)
                     t.gameObject.SetActive(false);
+            }
         }
 
         for (int i = 0; i < flowerSpots.Length; i++)
@@ -136,8 +149,12 @@ public class GardenerQuest : MonoBehaviour
 
     Vector3 SpotToWorld(Vector2 s)
     {
-        Vector3 w = transform.TransformPoint(new Vector3(s.x, 0f, s.y));
+        Vector3 w = transform.TransformPoint(
+            new Vector3(s.x, 0f, s.y)
+        );
+
         w.y = transform.position.y + floorOffset;
+
         return w;
     }
 
@@ -151,7 +168,8 @@ public class GardenerQuest : MonoBehaviour
         );
     }
 
-    // Waits two frames (other builders may create the pond), then measures it.
+    // ---------- finding pond ----------
+
     IEnumerator FindPond()
     {
         yield return null;
@@ -168,7 +186,11 @@ public class GardenerQuest : MonoBehaviour
         {
             float bestArea = 0f;
 
-            foreach (Transform t in FindObjectsByType<Transform>(FindObjectsSortMode.None))
+            foreach (
+                Transform t in FindObjectsByType<Transform>(
+                    FindObjectsSortMode.None
+                )
+            )
             {
                 if (!t.name.ToLower().Contains("pond"))
                     continue;
@@ -195,16 +217,25 @@ public class GardenerQuest : MonoBehaviour
         if (best != null)
         {
             pondBounds = bestB;
-            Debug.Log("GardenerQuest: using pond object '" + best.name + "'");
+
+            Debug.Log(
+                "GardenerQuest: using pond object '" + best.name + "'"
+            );
         }
         else
         {
             pondBounds = new Bounds(
                 pondCenter,
-                new Vector3(pondRadius * 2f, 1f, pondRadius * 2f)
+                new Vector3(
+                    pondRadius * 2f,
+                    1f,
+                    pondRadius * 2f
+                )
             );
 
-            Debug.Log("GardenerQuest: pond object not found, using the fallback position");
+            Debug.Log(
+                "GardenerQuest: pond object not found, using the fallback position"
+            );
         }
 
         pondReady = true;
@@ -234,7 +265,7 @@ public class GardenerQuest : MonoBehaviour
 
         float t = Time.time;
 
-        // Flowers sway a little unless they are playing the perk-up animation.
+        // Flowers sway unless they are playing the bloom animation.
         for (int i = 0; i < flowers.Count; i++)
         {
             Flower f = flowers[i];
@@ -254,10 +285,12 @@ public class GardenerQuest : MonoBehaviour
                 (f.watered ? Quaternion.identity : f.droopStem) * sway;
         }
 
-        // The fairy floats and turns towards the player if we built her.
+        // Fairy floating animation.
         if (fairy != null)
         {
-            Vector3 p = fairyHome + Vector3.up * Mathf.Sin(t * 1.6f) * 0.12f;
+            Vector3 p = fairyHome +
+                Vector3.up * Mathf.Sin(t * 1.6f) * 0.12f;
+
             fairy.position = p;
 
             if (fairyIsOurs)
@@ -283,11 +316,9 @@ public class GardenerQuest : MonoBehaviour
 
         if (key != null)
         {
-            // E interacts with the current target.
             if (key.eKey.wasPressedThisFrame)
                 Interact();
 
-            // Q equips or puts away the watering can.
             if (key.qKey.wasPressedThisFrame && hasCan)
             {
                 canEquipped = !canEquipped;
@@ -308,7 +339,7 @@ public class GardenerQuest : MonoBehaviour
         target = Target.None;
         targetFlower = null;
 
-        // Fairy interaction remains available even when the can is put away.
+        // Fairy interaction.
         if (fairy != null)
         {
             Transform cam = Camera.main.transform;
@@ -316,18 +347,20 @@ public class GardenerQuest : MonoBehaviour
             Vector3 toFairy =
                 fairy.position + Vector3.up * 0.2f - cam.position;
 
-            if (toFairy.magnitude < 4f &&
-                Vector3.Dot(cam.forward, toFairy.normalized) > 0.8f)
+            if (
+                toFairy.magnitude < 4f &&
+                Vector3.Dot(cam.forward, toFairy.normalized) > 0.8f
+            )
             {
                 target = Target.Fairy;
                 return;
             }
         }
 
-        // No watering interactions while the can is unequipped.
         if (!hasCan || !canEquipped)
             return;
 
+        // Find pond when the can is empty.
         if (!canFull)
         {
             if (NearPond())
@@ -336,12 +369,12 @@ public class GardenerQuest : MonoBehaviour
             return;
         }
 
-        // Can is full: find the nearest flower that still needs water.
+        // Find nearest unwatered flower.
         float best = 2.2f;
 
         foreach (Flower f in flowers)
         {
-            if (f.watered)
+            if (f.watered || f.animating)
                 continue;
 
             Vector3 d = f.pos - player.position;
@@ -364,10 +397,18 @@ public class GardenerQuest : MonoBehaviour
         Vector3 p = player.position;
 
         Vector3 c = pondBounds.ClosestPoint(
-            new Vector3(p.x, pondBounds.center.y, p.z)
+            new Vector3(
+                p.x,
+                pondBounds.center.y,
+                p.z
+            )
         );
 
-        Vector3 d = new Vector3(p.x - c.x, 0f, p.z - c.z);
+        Vector3 d = new Vector3(
+            p.x - c.x,
+            0f,
+            p.z - c.z
+        );
 
         return d.magnitude < 2.2f;
     }
@@ -381,17 +422,23 @@ public class GardenerQuest : MonoBehaviour
         switch (target)
         {
             case Target.Fairy:
+
                 label = (finished && !keepsakeGiven)
                     ? "Take your keepsake"
                     : "Talk to the fairy";
+
                 break;
 
             case Target.Pond:
+
                 label = "Fill the can at the pond";
+
                 break;
 
             case Target.Flower:
+
                 label = "Water the flower";
+
                 break;
         }
 
@@ -414,24 +461,31 @@ public class GardenerQuest : MonoBehaviour
         switch (target)
         {
             case Target.Fairy:
+
                 Talk();
+
                 break;
 
             case Target.Pond:
+
                 canFull = true;
                 FairyAudio.Play("fill");
                 pourTimer = 0f;
+
                 FairyUI.Toast("The can is full!");
+
                 break;
 
             case Target.Flower:
+
                 if (targetFlower != null)
                     StartCoroutine(Water(targetFlower));
-                FairyAudio.Play("pour");
 
                 break;
         }
     }
+
+    // ---------- talking to fairy ----------
 
     void Talk()
     {
@@ -489,47 +543,67 @@ public class GardenerQuest : MonoBehaviour
         }
     }
 
-    // ---------- watering ----------
+    // ---------- watering flowers ----------
 
     IEnumerator Water(Flower f)
     {
+        // Prevent watering the same flower twice.
+        if (f == null || f.watered || f.animating)
+            yield break;
+
+        // Mark it watered immediately.
         f.watered = true;
         f.animating = true;
 
+        // Consume the water immediately.
         canFull = false;
+
+        // Start pouring animation.
         pourTimer = 1.2f;
+
+        FairyAudio.Play("pour");
 
         watered++;
 
-        FairyUI.Toast("Flower " + watered + " / " + flowers.Count);
+        FairyUI.Toast(
+            "Flower " + watered + " / " + flowers.Count
+        );
 
         Color to = Bloom[flowers.IndexOf(f) % Bloom.Length];
 
-        // Let the can tilt first.
-        yield return new WaitForSeconds(10f);
+        // Bloom animation starts immediately.
+        float duration = 1.4f;
 
-        for (float t = 0f; t < 1f; t += Time.deltaTime / 1.4f)
+        for (
+            float t = 0f;
+            t < 1f;
+            t += Time.deltaTime / duration
+        )
         {
             float e = EaseOutBack(t);
 
+            // Straighten stem.
             f.stem.localRotation = Quaternion.SlerpUnclamped(
                 f.droopStem,
                 Quaternion.identity,
                 e
             );
 
+            // Straighten flower head.
             f.head.localRotation = Quaternion.SlerpUnclamped(
                 f.droopHead,
                 Quaternion.identity,
                 e
             );
 
+            // Restore flower colour.
             f.petal.color = Color.Lerp(
                 Wilt,
                 to,
                 Mathf.Clamp01(t * 1.3f)
             );
 
+            // Bring glow back.
             f.glow.intensity = Mathf.Lerp(
                 0f,
                 flowerGlow,
@@ -539,13 +613,19 @@ public class GardenerQuest : MonoBehaviour
             yield return null;
         }
 
+        // Force the exact final blooming state.
         f.stem.localRotation = Quaternion.identity;
         f.head.localRotation = Quaternion.identity;
+
         f.petal.color = to;
+        f.glow.intensity = flowerGlow;
+
         f.animating = false;
+
         FairyAudio.Play("bloom");
 
-        if (watered == flowers.Count)
+        // All flowers have been watered.
+        if (watered >= flowers.Count)
         {
             finished = true;
 
@@ -557,7 +637,7 @@ public class GardenerQuest : MonoBehaviour
         }
     }
 
-    // Easing: overshoots a little, then settles.
+    // Bloom easing.
     static float EaseOutBack(float t)
     {
         const float c1 = 1.70158f;
@@ -575,7 +655,6 @@ public class GardenerQuest : MonoBehaviour
         if (can == null || player == null || Camera.main == null)
             return;
 
-        // Show the can only when the player has received and equipped it.
         bool showCan = hasCan && canEquipped;
 
         if (can.gameObject.activeSelf != showCan)
@@ -587,6 +666,7 @@ public class GardenerQuest : MonoBehaviour
         canWater.gameObject.SetActive(canFull);
 
         Renderer pr = player.GetComponent<Renderer>();
+
         bool thirdPerson = pr != null && pr.enabled;
 
         Transform cam = Camera.main.transform;
@@ -609,7 +689,7 @@ public class GardenerQuest : MonoBehaviour
             Quaternion.Euler(tilt, 0f, 0f);
     }
 
-    // ---------- building things ----------
+    // ---------- building flowers ----------
 
     Flower MakeFlower(Vector3 pos, int i)
     {
@@ -653,7 +733,7 @@ public class GardenerQuest : MonoBehaviour
             soil
         );
 
-        // Stem pivot at the top of the pot.
+        // Stem pivot.
         f.stem = new GameObject("Stem").transform;
         f.stem.SetParent(f.root, false);
         f.stem.localPosition = new Vector3(0, 0.26f, 0);
@@ -676,7 +756,7 @@ public class GardenerQuest : MonoBehaviour
             green
         );
 
-        // Head pivot at the top of the stem.
+        // Flower head pivot.
         f.head = new GameObject("Head").transform;
         f.head.SetParent(f.stem, false);
         f.head.localPosition = new Vector3(0, 0.5f, 0);
@@ -716,7 +796,7 @@ public class GardenerQuest : MonoBehaviour
             gold
         );
 
-        // Soft glow that switches on when the flower is watered.
+        // Flower glow.
         GameObject lgo = new GameObject("Glow");
         lgo.transform.SetParent(f.head, false);
         lgo.transform.localPosition = new Vector3(0, 0.1f, 0);
@@ -727,17 +807,28 @@ public class GardenerQuest : MonoBehaviour
         f.glow.range = 1.5f;
         f.glow.intensity = 0f;
 
-        // The droop.
+        // Drooping position.
         float side = i % 2 == 0 ? 1f : -1f;
 
-        f.droopStem = Quaternion.Euler(30f, 0f, 50f * side);
-        f.droopHead = Quaternion.Euler(65f, 0f, 0f);
+        f.droopStem = Quaternion.Euler(
+            30f,
+            0f,
+            50f * side
+        );
+
+        f.droopHead = Quaternion.Euler(
+            65f,
+            0f,
+            0f
+        );
 
         f.stem.localRotation = f.droopStem;
         f.head.localRotation = f.droopHead;
 
         return f;
     }
+
+    // ---------- building watering can ----------
 
     void BuildCan()
     {
@@ -800,14 +891,21 @@ public class GardenerQuest : MonoBehaviour
         Material mouth = Mat(new Color(0.78f, 0.27f, 0.35f));
         Material petal = Mat(new Color(1f, 0.78f, 0.88f));
 
-        Material gold = GlowMat(new Color(1f, 0.83f, 0.42f), 0.8f);
-        Material wing = GlowMat(new Color(0.80f, 1f, 0.82f), 1.2f);
+        Material gold = GlowMat(
+            new Color(1f, 0.83f, 0.42f),
+            0.8f
+        );
+
+        Material wing = GlowMat(
+            new Color(0.80f, 1f, 0.82f),
+            1.2f
+        );
 
         Transform root = new GameObject("GardenerFairy").transform;
         root.SetParent(props, false);
         root.position = pos;
 
-        // Body, head and hair.
+        // Body.
         Part(
             "Body",
             PrimitiveType.Capsule,
@@ -817,6 +915,7 @@ public class GardenerQuest : MonoBehaviour
             dress
         );
 
+        // Head.
         Part(
             "Head",
             PrimitiveType.Sphere,
@@ -826,6 +925,7 @@ public class GardenerQuest : MonoBehaviour
             skin
         );
 
+        // Hair.
         Part(
             "Hair",
             PrimitiveType.Sphere,
@@ -872,7 +972,11 @@ public class GardenerQuest : MonoBehaviour
                 new Vector3(side * 0.42f, 0.2f, 0.18f),
                 new Vector3(0.55f, 0.8f, 0.04f),
                 wing
-            ).localRotation = Quaternion.Euler(0, 0, -side * 35);
+            ).localRotation = Quaternion.Euler(
+                0,
+                0,
+                -side * 35
+            );
         }
 
         // Blossom crown.
@@ -903,7 +1007,7 @@ public class GardenerQuest : MonoBehaviour
             gold
         );
 
-        // Soft glow behind her (+Z).
+        // Fairy glow.
         GameObject lgo = new GameObject("Glow");
         lgo.transform.SetParent(root, false);
         lgo.transform.localPosition = new Vector3(0, 0.15f, 0.4f);
@@ -949,7 +1053,8 @@ public class GardenerQuest : MonoBehaviour
         return m;
     }
 
-    // A primitive with a color and no collider.
+    // ---------- primitive builder ----------
+
     Transform Part(
         string name,
         PrimitiveType type,
@@ -979,7 +1084,7 @@ public class GardenerQuest : MonoBehaviour
         return go.transform;
     }
 
-    // ---------- gizmos: see the spots in the Scene view ----------
+    // ---------- gizmos ----------
 
     void OnDrawGizmosSelected()
     {
@@ -987,11 +1092,18 @@ public class GardenerQuest : MonoBehaviour
         {
             Vector3 w = SpotToWorld(s);
 
-            Gizmos.color = IsFree(w) ? Color.green : Color.red;
-            Gizmos.DrawSphere(w + Vector3.up * 0.1f, 0.15f);
+            Gizmos.color = IsFree(w)
+                ? Color.green
+                : Color.red;
+
+            Gizmos.DrawSphere(
+                w + Vector3.up * 0.1f,
+                0.15f
+            );
         }
 
         Gizmos.color = new Color(1f, 0.6f, 0.8f);
+
         Gizmos.DrawSphere(
             SpotToWorld(fairySpot) + Vector3.up * 0.9f,
             0.18f

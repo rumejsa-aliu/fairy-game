@@ -3,11 +3,16 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-// Makes the wings flap gently and the sparkles float around a fairy.
+// Makes the wings flap and the sparkles float around a fairy.
+// flapSpeed / flapAmp / flapBase can be changed from outside (the player's animation does this).
 public class FairyFlutter : MonoBehaviour
 {
     public Transform left, right, orbit;
-    float phase;
+    public float flapSpeed = 1f;    // 1 = normal flapping
+    public float flapAmp = 9f;      // how far the wings swing (degrees)
+    public float flapBase = 24f;    // resting angle: bigger = wings swept further back
+
+    float phase, ph;
 
     void Start()
     {
@@ -17,7 +22,8 @@ public class FairyFlutter : MonoBehaviour
     void Update()
     {
         float t = Time.time + phase;
-        float a = 24f + Mathf.Sin(t * 5f) * 9f;   // wing angle in degrees
+        ph += Time.deltaTime * 5f * flapSpeed;
+        float a = flapBase + Mathf.Sin(ph + phase) * flapAmp;   // wing angle in degrees
         if (left != null) left.localRotation = Quaternion.Euler(0f, a, 0f);
         if (right != null) right.localRotation = Quaternion.Euler(0f, -a, 0f);
         if (orbit != null)
@@ -28,7 +34,139 @@ public class FairyFlutter : MonoBehaviour
     }
 }
 
+// Animation for the player fairy. It picks a pose from what the player is doing:
+//   on the ground : idle (breathing) and WALK (legs and arms swing)
+//   Space held    : TAKE OFF (arms up, big wing flaps)
+//   in the air    : FLY (leans forward, legs trail behind) or HOVER (floaty)
+//   Shift held    : coming down (legs forward, wings slow)
+public class FairyWalk : MonoBehaviour
+{
+    public Transform legL, legR, armL, armR;
+
+    CharacterController cc;
+    TempPlayer tp;
+    FairyFlutter wings;
+    Vector3 basePos;
+    float phase, t;
+
+    // the pose we are blending towards
+    float legLa, legRa, armLa, armRa, armZ, lean, bob;
+    float fSpeed = 0.5f, fAmp = 3f, fBase = 38f;
+
+    void Start()
+    {
+        cc = GetComponentInParent<CharacterController>();
+        tp = GetComponentInParent<TempPlayer>();
+        basePos = transform.localPosition;
+    }
+
+    void Update()
+    {
+        float dt = Time.deltaTime;
+        if (dt <= 0f) return;
+        t += dt;
+
+        if (wings == null) wings = GetComponent<FairyFlutter>();   // exists only after she got her wings
+
+        Vector3 v = cc != null ? cc.velocity : Vector3.zero;
+        float speed = new Vector2(v.x, v.z).magnitude;
+        float move = Mathf.Clamp01(speed / 3f);
+        float breathe = Mathf.Sin(t * 2f);
+
+        // when nobody controls her (the ending) she just hovers if she has wings
+        bool controlled = tp != null && tp.enabled;
+        bool flying = FairyStyler.PlayerHasWings && (controlled ? tp.flying : true);
+        float rise = controlled ? tp.rise : 0f;
+
+        float tLegL, tLegR, tArmL, tArmR, tArmZ, tLean, tBob, tFSpeed, tFAmp, tFBase;
+
+        if (!flying)
+        {
+            // WALK / IDLE
+            phase += speed * 1.5f * dt;
+            float sw = Mathf.Sin(phase) * 38f * move;
+            float asw = Mathf.Sin(phase) * 28f * move;
+            tLegL = sw; tLegR = -sw;
+            tArmL = -asw; tArmR = asw;
+            tArmZ = 6f + breathe * 1.5f;
+            tLean = -7f * move;
+            tBob = Mathf.Abs(Mathf.Sin(phase)) * 0.03f * move + breathe * 0.01f;
+            tFSpeed = 0.5f; tFAmp = 3f; tFBase = 38f;          // wings folded back
+        }
+        else if (rise > 0.1f)
+        {
+            // TAKE OFF: arms stretched up and out, legs hanging, wings beating hard
+            tLegL = -6f + Mathf.Sin(t * 7f) * 4f; tLegR = -12f - Mathf.Sin(t * 7f) * 4f;
+            tArmL = 20f; tArmR = 20f;
+            tArmZ = 62f;
+            tLean = 6f;
+            tBob = Mathf.Sin(t * 7f) * 0.04f;
+            tFSpeed = 3.6f; tFAmp = 40f; tFBase = 4f;
+        }
+        else if (rise < -0.1f)
+        {
+            // COMING DOWN: legs reach forward, arms out for balance, slow wings
+            tLegL = 16f; tLegR = 10f;
+            tArmL = 0f; tArmR = 0f;
+            tArmZ = 50f;
+            tLean = 4f;
+            tBob = Mathf.Sin(t * 2.4f) * 0.03f;
+            tFSpeed = 1.2f; tFAmp = 16f; tFBase = 12f;
+        }
+        else if (speed > 0.5f)
+        {
+            // FLY: leans forward like superman, legs trail behind, arms swept back
+            tLegL = -38f + Mathf.Sin(t * 3f) * 4f; tLegR = -46f - Mathf.Sin(t * 3f) * 4f;
+            tArmL = -18f; tArmR = -18f;
+            tArmZ = 34f;
+            tLean = -32f * move;
+            tBob = Mathf.Sin(t * 2.4f) * 0.04f;
+            tFSpeed = 2.2f; tFAmp = 28f; tFBase = 8f;
+        }
+        else
+        {
+            // HOVER: upright and floaty
+            tLegL = -12f + Mathf.Sin(t * 2.2f) * 4f; tLegR = -16f - Mathf.Sin(t * 2.2f) * 4f;
+            tArmL = 8f; tArmR = 8f;
+            tArmZ = 28f + breathe * 3f;
+            tLean = 0f;
+            tBob = Mathf.Sin(t * 2.4f) * 0.05f;
+            tFSpeed = 1.6f; tFAmp = 22f; tFBase = 10f;
+        }
+
+        // blend smoothly into the pose (fast enough that the walking swing is not dulled)
+        float k = 1f - Mathf.Exp(-16f * dt);
+        legLa = Mathf.Lerp(legLa, tLegL, k);
+        legRa = Mathf.Lerp(legRa, tLegR, k);
+        armLa = Mathf.Lerp(armLa, tArmL, k);
+        armRa = Mathf.Lerp(armRa, tArmR, k);
+        armZ = Mathf.Lerp(armZ, tArmZ, k);
+        lean = Mathf.Lerp(lean, tLean, k);
+        bob = Mathf.Lerp(bob, tBob, k);
+        fSpeed = Mathf.Lerp(fSpeed, tFSpeed, k);
+        fAmp = Mathf.Lerp(fAmp, tFAmp, k);
+        fBase = Mathf.Lerp(fBase, tFBase, k);
+
+        if (legL != null) legL.localRotation = Quaternion.Euler(legLa, 0f, 0f);
+        if (legR != null) legR.localRotation = Quaternion.Euler(legRa, 0f, 0f);
+        if (armL != null) armL.localRotation = Quaternion.Euler(armLa, 0f, -armZ);
+        if (armR != null) armR.localRotation = Quaternion.Euler(armRa, 0f, armZ);
+
+        if (wings != null)
+        {
+            wings.flapSpeed = fSpeed;
+            wings.flapAmp = fAmp;
+            wings.flapBase = fBase;
+        }
+
+        // her face points to -Z, so a negative angle leans her forward
+        transform.localPosition = basePos + Vector3.up * bob;
+        transform.localRotation = Quaternion.Euler(lean, 180f, 0f);
+    }
+}
+
 // Gives the three fairies an anime look when the game starts.
+// The 4th fairy is the PLAYER (starlight fairy), restyled the same way.
 // It starts itself, so nothing has to be added to the scene.
 // The face points to -Z, so the quest scripts still turn the fairies toward the player.
 public class FairyStyler : MonoBehaviour
@@ -88,6 +226,14 @@ public class FairyStyler : MonoBehaviour
     static readonly Vector3 HairC = new Vector3(0f, 0.4f, 0.03f);
     static readonly Vector3 HairR = new Vector3(0.2f, 0.2f, 0.195f);
 
+    // true once the player fairy has her wings (TempPlayer lets her fly only then)
+    public static bool PlayerHasWings;
+
+    static bool IsEnding(Scene s)
+    {
+        return string.Equals(s.name, GameProgress.WelcomeScene, System.StringComparison.OrdinalIgnoreCase);
+    }
+
     Material baseMat;
     Dictionary<string, Material> cache = new Dictionary<string, Material>();
 
@@ -119,25 +265,50 @@ public class FairyStyler : MonoBehaviour
 
     void Start()
     {
+        PlayerHasWings = GameProgress.HasAll && !IsEnding(SceneManager.GetActiveScene());
         StartCoroutine(StyleWhenReady());
+        StartCoroutine(WingsAtTheEnd(SceneManager.GetActiveScene()));
     }
 
     void OnSceneLoaded(Scene s, LoadSceneMode m)
     {
+        PlayerHasWings = GameProgress.HasAll && !IsEnding(s);
         StartCoroutine(StyleWhenReady());
+        StartCoroutine(WingsAtTheEnd(s));
+    }
+
+    // In the ending (Welcome scene) the player fairy gets her wings a few seconds in,
+    // right when the other fairies arrive. This works on its own, no other script needed.
+    IEnumerator WingsAtTheEnd(Scene s)
+    {
+        if (!string.Equals(s.name, GameProgress.WelcomeScene, System.StringComparison.OrdinalIgnoreCase)) yield break;
+
+        yield return new WaitForSecondsRealtime(6.5f);
+
+        // still in the ending? (the player may have restarted already)
+        if (!string.Equals(SceneManager.GetActiveScene().name, GameProgress.WelcomeScene, System.StringComparison.OrdinalIgnoreCase)) yield break;
+
+        GameObject p = GameObject.Find("Player");
+        if (p == null)
+        {
+            Debug.LogWarning("FairyStyler: no object called Player in the ending scene, so no wings.");
+            yield break;
+        }
+        GrowWings(p.transform);
     }
 
     // waits a few frames (the gardener fairy is created when the game starts), then restyles each fairy once
     IEnumerator StyleWhenReady()
     {
-        bool potion = false, explorer = false, gardener = false;
-        for (int frame = 0; frame < 600 && !(potion && explorer && gardener); frame++)
+        bool potion = false, explorer = false, gardener = false, star = false;
+        for (int frame = 0; frame < 600 && !(potion && explorer && gardener && star); frame++)
         {
             yield return null;
             if (frame < 3) continue;
             if (!potion) potion = Restyle("PotionFairy", Potion);
             if (!explorer) explorer = Restyle("ExplorerFairy", Explorer);
             if (!gardener) gardener = Restyle("GardenerFairy", Gardener);
+            if (!star) star = Restyle("Player", Starlight);
         }
     }
 
@@ -154,6 +325,7 @@ public class FairyStyler : MonoBehaviour
         {
             Transform c = fairy.GetChild(i);
             if (c.name == "Glow") continue;
+            if (c.GetComponentInChildren<Camera>() != null) continue;   // never delete a camera
             Destroy(c.gameObject);
         }
 
@@ -267,7 +439,7 @@ public class FairyStyler : MonoBehaviour
         // shell and feather clip on the right
         Vector3 clip = Hr(72f, 40f, 0.1f);
         Shell(r, clip, 0.08f, pearl, shellPink);
-       // Cord(r, feather, clip + new Vector3(0.01f, 0.03f, 0f), clip + new Vector3(0.05f, 0.14f, 0.02f), 0.02f);
+        // Cord(r, feather, clip + new Vector3(0.01f, 0.03f, 0f), clip + new Vector3(0.05f, 0.14f, 0.02f), 0.02f);
 
         // blouse collar, puff sleeves, bracers
         Band(r, cream, 0.172f, 0.07f, 0.032f, 0.85f);
@@ -393,6 +565,279 @@ public class FairyStyler : MonoBehaviour
             for (int k = 0; k < 3; k++)
                 Part("BootLace", PrimitiveType.Sphere, r, new Vector3(s * 0.05f, -0.55f - k * 0.03f, -0.036f), Vector3.one * 0.014f, red);
         }
+    }
+
+    // =====================================================
+    //  STARLIGHT FAIRY (the player): midnight blue, lilac hair, gold stars, a star jar
+    // =====================================================
+
+    void Starlight(Transform r)
+    {
+        PlayerHasWings = false;   // a new body starts without wings (they are granted below or in the ending)
+
+        // hide the old plain circle on the Player (the collider stays)
+        Transform root = r.parent;
+        if (root != null)
+        {
+            MeshFilter mf = root.GetComponent<MeshFilter>();
+            if (mf != null) Destroy(mf);
+        }
+
+        // a bit bigger than the others so she fills the player's body; face points to -Z, so turn her round
+        const float lookScale = 1.4f;
+        r.localScale = Vector3.one * lookScale;
+
+        // Fit the collider to her body and stand her feet exactly on its bottom.
+        // (Her look is about 1.24 tall in its own units, and her soles are 0.69 below its centre.)
+        float bodyHeight = 1.24f * lookScale;
+        float soleDrop = 0.69f * lookScale;
+        float lookY = -0.02f;
+        CharacterController cc = root != null ? root.GetComponent<CharacterController>() : null;
+        if (cc != null)
+        {
+            float oldBottom = root.position.y + cc.center.y - cc.height * 0.5f;
+
+            cc.enabled = false;
+            cc.height = bodyHeight;
+            cc.radius = 0.4f;
+            cc.center = Vector3.zero;
+            float newBottom = root.position.y - bodyHeight * 0.5f;
+            if (newBottom < oldBottom)
+                root.position += Vector3.up * (oldBottom - newBottom);   // lift her so she is not stuck in the floor
+            cc.enabled = true;
+
+            lookY = -bodyHeight * 0.5f + soleDrop;
+        }
+        r.localPosition = new Vector3(0f, lookY, 0f);
+        r.localRotation = Quaternion.Euler(0f, 180f, 0f);
+
+        Look L = MakeLook("#F8E6DC", "#8E7BDA", "#6C7BFF", "#2B3482", "#CFE6FF");
+        Material pearl = Mat(Hex("#F3EEFF"));
+        Material midnight = Mat(Hex("#2B3482"));
+        Material lilac = Mat(Hex("#8E7BDA"));
+        Material pink = Mat(Hex("#FFB8D8"));
+        Material cork = Mat(Hex("#8A5A33"));
+        Material gold = Glow(Hex("#FFD98A"), 0.9f);
+        Material starGlow = Glow(Hex("#FFF2B0"), 2f);
+        Material jarGlass = Glow(Hex("#CFE6FF"), 0.5f);
+        L.leg = pearl;
+        L.shoe = midnight;
+
+        FairyWalk walk = r.gameObject.AddComponent<FairyWalk>();
+        BaseAnimated(r, L, walk);
+        Hair(r, L, -0.42f, 0.03f, 9, false);
+
+        // collar, puff sleeves and gold cuffs (on the arms, so they swing)
+        Band(r, pearl, 0.172f, 0.07f, 0.032f, 0.85f);
+        foreach (float s in new[] { -1f, 1f })
+        {
+            Transform arm = s < 0f ? walk.armL : walk.armR;
+            Part("PuffSleeve", PrimitiveType.Sphere, arm, new Vector3(s * 0.015f, -0.015f, 0f), new Vector3(0.085f, 0.075f, 0.085f), pearl);
+            Part("Cuff", PrimitiveType.Sphere, arm, new Vector3(s * 0.04f, -0.195f, -0.04f), new Vector3(0.05f, 0.025f, 0.05f), gold);
+        }
+
+        // gold sash with a pink bow at the back
+        Band(r, gold, -0.045f, 0.088f, 0.04f, 0.8f);
+        Part("BowL", PrimitiveType.Sphere, r, new Vector3(-0.04f, -0.045f, 0.088f), new Vector3(0.07f, 0.045f, 0.02f), pink, new Vector3(0f, 0f, 20f));
+        Part("BowR", PrimitiveType.Sphere, r, new Vector3(0.04f, -0.045f, 0.088f), new Vector3(0.07f, 0.045f, 0.02f), pink, new Vector3(0f, 0f, -20f));
+
+        // layered night-sky skirt
+        Skirt(r, midnight, -0.05f, 0.082f, 0.32f, 0.17f, 12, 15f, 0.035f);
+        Skirt(r, lilac, -0.045f, 0.086f, 0.25f, 0.17f, 12, 0f, 0.035f);
+        Skirt(r, pearl, -0.04f, 0.09f, 0.16f, 0.15f, 8, 30f, 0.03f);
+
+        // little gold stars scattered over the front of the skirt
+        for (int k = 0; k < 7; k++)
+        {
+            float a = (-75f + k * 25f) * Mathf.Deg2Rad;
+            float y = -0.14f - (k % 3) * 0.07f;
+            float rad = 0.082f + 0.17f * Mathf.Clamp01((-0.05f - y) / 0.3f) + 0.03f;
+            Vector3 pos = new Vector3(Mathf.Sin(a) * rad, y, -Mathf.Cos(a) * rad);
+            Vector3 n = new Vector3(Mathf.Sin(a), 0.2f, -Mathf.Cos(a));
+            StarObj("SkirtStar", r, pos, k % 2 == 0 ? 0.04f : 0.027f, 0.4f, 0.004f, gold, Quaternion.LookRotation(-n, Vector3.up));
+        }
+
+        // star tiara on top, crescent moon clip on the side, tiny stars in the back hair
+        Vector3 tiara = Hr(0f, 74f, 0.14f);
+        StarObj("Tiara", r, tiara, 0.06f, 0.4f, 0.006f, gold, Quaternion.LookRotation(-(tiara - HairC), Vector3.up));
+        Vector3 moon = Hr(72f, 38f, 0.12f);
+        Moon(r, moon, moon - HairC, 0.06f, gold);
+        for (int k = 0; k < 3; k++)
+        {
+            Vector3 p = Hr(180f + (k - 1) * 45f, 52f - k % 2 * 14f, 0.1f);
+            StarObj("HairStar", r, p, 0.03f, 0.4f, 0.004f, starGlow, Quaternion.LookRotation(-(p - HairC), Vector3.up));
+        }
+
+        // pearl choker with a glowing star pendant
+        Band(r, pearl, 0.2f, 0.036f, 0.016f, 1f);
+        Cord(r, gold, new Vector3(-0.045f, 0.19f, -0.04f), new Vector3(0f, 0.105f, -0.082f), 0.006f);
+        Cord(r, gold, new Vector3(0.045f, 0.19f, -0.04f), new Vector3(0f, 0.105f, -0.082f), 0.006f);
+        StarObj("Pendant", r, new Vector3(0f, 0.095f, -0.09f), 0.032f, 0.4f, 0.005f, starGlow, Quaternion.identity);
+
+        // the star jar, hanging from her belt, with a little light inside
+        Vector3 jar = new Vector3(0.1f, -0.115f, -0.09f);
+        Cord(r, gold, new Vector3(0.1f, -0.05f, -0.086f), jar + Vector3.up * 0.045f, 0.006f);
+        Part("Jar", PrimitiveType.Cylinder, r, jar, new Vector3(0.045f, 0.04f, 0.045f), jarGlass);
+        Part("JarCork", PrimitiveType.Cylinder, r, jar + Vector3.up * 0.046f, new Vector3(0.03f, 0.012f, 0.03f), cork);
+        StarObj("JarStar", r, jar + new Vector3(0f, 0f, -0.024f), 0.022f, 0.45f, 0.004f, starGlow, Quaternion.identity);
+
+        GameObject lg = new GameObject("StarJarLight");
+        lg.transform.SetParent(r, false);
+        lg.transform.localPosition = jar + new Vector3(0f, 0f, -0.08f);
+        Light light = lg.AddComponent<Light>();
+        light.type = LightType.Point;
+        light.color = new Color(1f, 0.9f, 0.6f);
+        light.intensity = 1.5f;
+        light.range = 4f;
+        light.shadows = LightShadows.None;
+
+        // Back in the village after the ending ("Keep Exploring")? She keeps the wings she earned.
+        bool inEnding = string.Equals(SceneManager.GetActiveScene().name, GameProgress.WelcomeScene, System.StringComparison.OrdinalIgnoreCase);
+        if (GameProgress.HasAll && !inEnding && root != null)
+            GrowWings(root, false);
+    }
+
+    // the body for a fairy that WALKS: arms and legs hang from pivots at the shoulders and hips
+    void BaseAnimated(Transform r, Look L, FairyWalk w)
+    {
+        HeadMesh(r, L.skin);
+
+        Color brow = Color.Lerp(L.hairC, Color.black, 0.25f);
+        FacePatch(r, FaceTexture(L.eye, brow, L.lipC));
+
+        TubeObj(r, L.skin, new[] { new Vector3(0f, 0.26f, 0f), new Vector3(0f, 0.14f, 0f) }, 0.03f, 0.034f);
+
+        LatheObj(r, L.torso, new[] { new Vector2(0.05f, 0.18f), new Vector2(0.085f, 0.15f), new Vector2(0.092f, 0.1f), new Vector2(0.078f, 0.02f), new Vector2(0.07f, -0.04f), new Vector2(0.082f, -0.075f) }, 28, 0.8f, 0, 0f, 0f);
+
+        foreach (float s in new[] { -1f, 1f })
+        {
+            // pointed elf ears
+            Vector3 eb = H(s * 88f, -2f, -0.05f);
+            MB ear = new MB();
+            Tube(ear, new[] { eb, eb + new Vector3(s * 0.05f, 0.035f, 0.005f), eb + new Vector3(s * 0.088f, 0.108f, 0.01f) }, 8, 6,
+                 t => 0.03f * Mathf.Pow(1f - t, 0.7f), t => 0.008f, new Vector3(0f, 0f, -1f));
+            MeshObj("Ear", r, ear, L.skin);
+
+            // arm: the pivot sits at the shoulder
+            Transform arm = Pivot(r, s < 0f ? "ArmL" : "ArmR", new Vector3(s * 0.1f, 0.14f, 0f));
+            TubeObj(arm, L.skin, new[] { Vector3.zero, new Vector3(s * 0.03f, -0.1f, -0.015f), new Vector3(s * 0.04f, -0.21f, -0.045f) }, 0.026f, 0.019f);
+            Part("Hand", PrimitiveType.Sphere, arm, new Vector3(s * 0.042f, -0.24f, -0.05f), new Vector3(0.045f, 0.055f, 0.04f), L.skin);
+
+            // leg: the pivot sits at the hip
+            Transform leg = Pivot(r, s < 0f ? "LegL" : "LegR", new Vector3(s * 0.045f, -0.15f, 0f));
+            TubeObj(leg, L.leg, new[] { Vector3.zero, new Vector3(s * 0.005f, -0.25f, -0.005f), new Vector3(s * 0.005f, -0.49f, 0f) }, 0.032f, 0.022f);
+            Part("Shoe", PrimitiveType.Sphere, leg, new Vector3(s * 0.005f, -0.515f, -0.025f), new Vector3(0.075f, 0.05f, 0.13f), L.shoe);
+            Part("AnkleRing", PrimitiveType.Sphere, leg, new Vector3(s * 0.005f, -0.46f, 0f), new Vector3(0.07f, 0.018f, 0.07f), L.shoe);
+
+            if (s < 0f) { w.armL = arm; w.legL = leg; }
+            else { w.armR = arm; w.legR = leg; }
+        }
+
+        // no wings yet: the player gets them at the very end (see GrowWings)
+    }
+
+    // The player starts WITHOUT wings. The ending calls this to give her wings, which grow in.
+    public void GrowWings(Transform player, bool animate = true)
+    {
+        if (player == null) return;
+
+        Transform look = player.Find("FairyLook");
+        if (look == null)
+        {
+            Debug.LogWarning("FairyStyler: the Player has no FairyLook yet, so no wings.");
+            return;
+        }
+        PlayerHasWings = true;   // from now on she can fly
+        if (look.GetComponent<FairyFlutter>() != null) return;   // already has wings
+        Debug.Log("FairyStyler: the player fairy gets her wings!");
+
+        Look L = MakeLook("#F8E6DC", "#8E7BDA", "#6C7BFF", "#2B3482", "#CFE6FF");
+        Wings(look, L);
+
+        // her wings are bigger than the other fairies' wings, so they show from far away
+        const float WingSize = 1.5f;
+        const float TwinkleSize = 1.8f;
+
+        List<Transform> parts = new List<Transform>();
+        List<float> sizes = new List<float>();
+        foreach (Transform c in look)
+        {
+            if (c.name == "WingPivot") { parts.Add(c); sizes.Add(WingSize); }
+            else if (c.name == "Sparkles") { parts.Add(c); sizes.Add(TwinkleSize); }
+        }
+
+        if (!animate)
+        {
+            // she already earned them: just have them
+            for (int i = 0; i < parts.Count; i++) parts[i].localScale = Vector3.one * sizes[i];
+            return;
+        }
+
+        foreach (Transform p in parts) p.localScale = Vector3.zero;
+        StartCoroutine(GrowRoutine(parts, sizes));
+    }
+
+    IEnumerator GrowRoutine(List<Transform> parts, List<float> sizes)
+    {
+        for (float t = 0f; t < 1f; t += Time.deltaTime / 1.8f)
+        {
+            float u = t - 1f;
+            float ease = 1f + 2.70158f * u * u * u + 1.70158f * u * u;   // overshoots a little, then settles
+            for (int i = 0; i < parts.Count; i++)
+                if (parts[i] != null) parts[i].localScale = Vector3.one * sizes[i] * ease;
+            yield return null;
+        }
+        for (int i = 0; i < parts.Count; i++)
+            if (parts[i] != null) parts[i].localScale = Vector3.one * sizes[i];
+    }
+
+    Transform Pivot(Transform parent, string n, Vector3 pos)
+    {
+        Transform p = new GameObject(n).transform;
+        p.SetParent(parent, false);
+        p.localPosition = pos;
+        return p;
+    }
+
+    // a flat five-pointed star. Its front faces -Z (rotate it to face outward). inner = fraction of the outer size.
+    Transform StarObj(string n, Transform parent, Vector3 pos, float outer, float inner, float thick, Material m, Quaternion rot)
+    {
+        const int points = 5;
+        MB mb = new MB();
+        for (int side = 0; side < 2; side++)
+        {
+            float z = side == 0 ? -thick : thick;
+            Vector3 nn = new Vector3(0f, 0f, side == 0 ? -1f : 1f);
+            int c = mb.Add(new Vector3(0f, 0f, z), nn, Vector2.zero);
+            int[] ring = new int[points * 2];
+            for (int i = 0; i < points * 2; i++)
+            {
+                float a = Mathf.PI * i / points + Mathf.PI * 0.5f;
+                float rad = (i % 2 == 0) ? outer : outer * inner;
+                ring[i] = mb.Add(new Vector3(Mathf.Cos(a) * rad, Mathf.Sin(a) * rad, z), nn, Vector2.zero);
+            }
+            for (int i = 0; i < points * 2; i++)
+                mb.Tri(c, ring[i], ring[(i + 1) % (points * 2)]);
+        }
+        Transform t = MeshObj(n, parent, mb, m);
+        t.localPosition = pos;
+        t.localRotation = rot;
+        return t;
+    }
+
+    // a crescent moon: a curved, tapered tube facing along "normal"
+    void Moon(Transform parent, Vector3 pos, Vector3 normal, float size, Material m)
+    {
+        Quaternion q = Quaternion.LookRotation(-normal.normalized, Vector3.up);
+        Vector3[] c = new Vector3[7];
+        for (int i = 0; i < 7; i++)
+        {
+            float a = Mathf.Lerp(-80f, 80f, i / 6f) * Mathf.Deg2Rad;
+            c[i] = pos + q * new Vector3(Mathf.Cos(a) * size * 0.5f, Mathf.Sin(a) * size, 0f);
+        }
+        MB mb = new MB();
+        Tube(mb, c, 14, 8, t => size * 0.3f * Mathf.Sin(t * Mathf.PI) + 0.004f, t => 0.01f, q * Vector3.back);
+        MeshObj("Moon", parent, mb, m);
     }
 
     // =====================================================
